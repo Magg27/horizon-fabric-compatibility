@@ -158,6 +158,8 @@ pub struct Interpreter {
     /// Optional instruction budget. `None` runs without a limit, as a JVM does.
     /// A finite budget keeps a mis-decoded branch from hanging the host.
     pub step_budget: Option<u64>,
+    pub(crate) profile_methods: Option<HashMap<(String, String), (u64, std::time::Duration)>>,
+    profile_elapsed: std::time::Duration,
     pub call_depth: usize,
     /// Frames may nest this deep before `java.lang.StackOverflowError` is
     /// raised. See [`DEFAULT_MAX_CALL_DEPTH`]; a host on a small thread stack
@@ -266,6 +268,8 @@ impl Interpreter {
             client_tasks: std::collections::VecDeque::new(),
             missing: Vec::new(),
             step_budget: None,
+            profile_methods: None,
+            profile_elapsed: std::time::Duration::ZERO,
             call_depth: 0,
             max_call_depth: DEFAULT_MAX_CALL_DEPTH,
             trace_calls: false,
@@ -307,6 +311,8 @@ impl Interpreter {
             client_tasks: std::collections::VecDeque::new(),
             missing: Vec::new(),
             step_budget: None,
+            profile_methods: None,
+            profile_elapsed: std::time::Duration::ZERO,
             call_depth: 0,
             max_call_depth: DEFAULT_MAX_CALL_DEPTH,
             trace_calls: false,
@@ -1105,8 +1111,18 @@ impl Interpreter {
         }
         let entry = self.call_depth == 1;
         let unresolved_before = self.unresolved_calls;
+        let profile = self.profile_methods.is_some().then(|| (std::time::Instant::now(), self.profile_elapsed));
         let res =
             self.execute_method_inner(class_name, method_name, descriptor, args, virtual_dispatch);
+        if let Some((start, before)) = profile {
+            let elapsed = start.elapsed().saturating_sub(self.profile_elapsed - before);
+            self.profile_elapsed += elapsed;
+            if let Some(methods) = &mut self.profile_methods {
+                let entry = methods.entry((class_name.into(), method_name.into())).or_default();
+                entry.0 += 1;
+                entry.1 += elapsed;
+            }
+        }
         if traced {
             self.call_stack.pop();
         }
@@ -1688,6 +1704,53 @@ impl Interpreter {
         virtual_dispatch: bool,
     ) -> Result<Value> {
         log::trace!("Execute: {class_name}.{method_name}{descriptor}");
+
+        if class_name == "net/minecraft/network/chat/Style" && args.len() == 1
+            && let Some(JavaObject::Instance { class_name: actual, fields }) = args[0].as_obj().and_then(|id| self.heap.get(id))
+            && actual == class_name
+        {
+            let flag = match method_name {
+                "isBold" => Some("bold"),
+                "isItalic" => Some("italic"),
+                "isUnderlined" => Some("underlined"),
+                "isStrikethrough" => Some("strikethrough"),
+                "isObfuscated" => Some("obfuscated"),
+                _ => None,
+            };
+            if let Some(flag) = flag {
+                let value = fields.get(flag).and_then(Value::as_obj).and_then(|id| self.heap.get(id));
+                return Ok(Value::from_bool(matches!(value, Some(JavaObject::Instance { fields, .. }) if fields.get("value").is_some_and(Value::as_bool))));
+            }
+            let field = match method_name {
+                "getColor" => Some("color"),
+                "getShadowColor" => Some("shadowColor"),
+                "getClickEvent" => Some("clickEvent"),
+                "getHoverEvent" => Some("hoverEvent"),
+                "getInsertion" => Some("insertion"),
+                _ => None,
+            };
+            if let Some(field) = field {
+                return Ok(fields.get(field).cloned().unwrap_or(Value::NULL));
+            }
+        }
+
+        if matches!(class_name, "java/lang/StringBuilder" | "java/lang/AbstractStringBuilder")
+            && method_name == "appendCodePoint"
+            && let [receiver, codepoint] = args
+            && let Some(id) = receiver.as_obj()
+            && matches!(self.heap.get(id), Some(JavaObject::String(_)))
+        {
+            let cp = codepoint.as_int() as u32;
+            if cp > 0x10ffff {
+                let exception = crate::num_builtins::exception(&mut self.heap, "java/lang/IllegalArgumentException", "Invalid code point");
+                if self.pending_exception.is_none() { self.pending_exception = Some(exception); }
+                return Ok(Value::NULL);
+            }
+            if let Some(JavaObject::String(text)) = self.heap.get_mut(id) {
+                text.push(char::from_u32(cp).unwrap_or(char::REPLACEMENT_CHARACTER));
+            }
+            return Ok(receiver.clone());
+        }
 
         // A mixin menu callback runs against host-synthesized layout objects;
         // the only layout operation that matters is adding a widget, which is
@@ -2735,7 +2798,7 @@ impl Interpreter {
 
         if class_name == "net/minecraft/util/FormattedCharSink"
             && method_name == "accept"
-            && let [sink, _, _, codepoint] = args
+            && let [sink, _, style, codepoint] = args
             && let Some(JavaObject::Instance { class_name, fields }) =
                 sink.as_obj().and_then(|id| self.heap.get(id))
             && class_name == "net/minecraft/util/FormattedCharSink"
@@ -2743,65 +2806,88 @@ impl Interpreter {
             && let Some(JavaObject::List(items)) = self.heap.get_mut(buffer)
         {
             items.push(codepoint.clone());
+            items.push(style.clone());
             return Ok(Value::from_bool(true));
         }
         let mut formatted_args;
         let mut args = args;
-        if class_name == "net/minecraft/client/gui/GuiGraphicsExtractor"
-            && matches!(method_name, "text" | "centeredText")
-            && descriptor.contains("Lnet/minecraft/util/FormattedCharSequence;")
-            && let Some(sequence) = args.get(2)
-            && let Some(JavaObject::Instance {
-                class_name: implementation,
-                ..
-            }) = sequence.as_obj().and_then(|id| self.heap.get(id))
-            && implementation != "net/minecraft/util/FormattedCharSequence"
+        let sequence_index = if class_name == "net/minecraft/client/gui/GuiGraphicsExtractor"
+            && matches!(method_name, "text" | "centeredText") { Some(2) }
+            else if class_name == "net/minecraft/client/gui/Font" && method_name == "width" { Some(1) }
+            else { None };
+        if descriptor.contains("Lnet/minecraft/util/FormattedCharSequence;")
+            && let Some(index) = sequence_index
+            && let Some(sequence) = args.get(index)
+            && sequence.as_obj().and_then(|id| self.heap.get(id)).is_some_and(|obj| match obj {
+                JavaObject::Instance { class_name, .. } => class_name != "net/minecraft/util/FormattedCharSequence",
+                JavaObject::Lambda { .. } => true,
+                _ => false,
+            })
         {
-            let implementation = implementation.clone();
             let buffer = self.heap.alloc_list(Vec::new());
             let sink = self.heap.alloc(JavaObject::Instance {
                 class_name: "net/minecraft/util/FormattedCharSink".into(),
                 fields: [("codepoints".into(), Value::Object(Some(buffer)))].into(),
             });
             self.execute_method(
-                &implementation,
+                "net/minecraft/util/FormattedCharSequence",
                 "accept",
                 "(Lnet/minecraft/util/FormattedCharSink;)Z",
                 &[sequence.clone(), Value::Object(Some(sink))],
             )?;
             if let Some(JavaObject::List(points)) = self.heap.get(buffer) {
-                let text: String = points
-                    .iter()
-                    .filter_map(|p| char::from_u32(p.as_int() as u32))
-                    .collect();
+                let mut runs: Vec<(String, Value)> = Vec::new();
+                for pair in points.chunks_exact(2) {
+                    if let Some(c) = char::from_u32(pair[0].as_int() as u32) {
+                        if let Some((text, style)) = runs.last_mut() && *style == pair[1] && c != '\u{fffc}' && !text.ends_with('\u{fffc}') {
+                            text.push(c);
+                        } else {
+                            runs.push((c.to_string(), pair[1].clone()));
+                        }
+                    }
+                }
+                let parts = runs.into_iter().map(|(text, style)| crate::gui_text::sequence_from_text(&mut self.heap, text, style)).collect();
                 formatted_args = args.to_vec();
-                formatted_args[2] = Value::Object(Some(self.heap.alloc_string_uninterned(text)));
+                formatted_args[index] = crate::gui_text::sequence_from_parts(&mut self.heap, parts);
                 args = &formatted_args;
             }
         }
-        // A `FormattedCharSequence` the runtime built carries plain text; its
-        // `accept` feeds each codepoint to a `FormattedCharSink`, which is how
-        // library code (Iceberg's `StringRecomposer`) reads a tooltip line.
         if class_name == "net/minecraft/util/FormattedCharSequence"
             && method_name == "accept"
             && args.len() >= 2
+            && args[0].as_obj().and_then(|id| self.heap.get(id)).is_some_and(|obj|
+                matches!(obj, JavaObject::Instance { class_name, .. } if class_name == "net/minecraft/util/FormattedCharSequence"))
         {
-            let text = crate::builtins::text_of_value(&self.heap, &args[0]);
             let style = self.resolve_static_field("net/minecraft/network/chat/Style", "EMPTY");
-            for (index, character) in text.chars().enumerate() {
-                let keep_going = self.execute_method(
-                    "net/minecraft/util/FormattedCharSink",
-                    "accept",
-                    "(ILnet/minecraft/network/chat/Style;I)Z",
-                    &[
-                        args[1].clone(),
-                        Value::Int(index as i32),
-                        style.clone(),
-                        Value::Int(character as i32),
-                    ],
-                )?;
-                if !keep_going.as_bool() {
-                    break;
+            let runs = crate::gui_text::runs(&mut self.heap, &args[0], style);
+            let capture = args[1].as_obj().and_then(|id| self.heap.get(id)).and_then(|obj| match obj {
+                JavaObject::Instance { class_name, fields } if class_name == "net/minecraft/util/FormattedCharSink" => fields.get("codepoints").and_then(Value::as_obj),
+                _ => None,
+            });
+            if let Some(buffer) = capture
+                && let Some(JavaObject::List(items)) = self.heap.get_mut(buffer)
+            {
+                for (text, style) in runs {
+                    for character in text.chars() {
+                        items.push(Value::Int(character as i32));
+                        items.push(style.clone());
+                    }
+                }
+                return Ok(Value::from_bool(true));
+            }
+            let mut index = 0;
+            for (text, style) in runs {
+                for character in text.chars() {
+                    let keep_going = self.execute_method(
+                        "net/minecraft/util/FormattedCharSink",
+                        "accept",
+                        "(ILnet/minecraft/network/chat/Style;I)Z",
+                        &[args[1].clone(), Value::Int(index), style.clone(), Value::Int(character as i32)],
+                    )?;
+                    if !keep_going.as_bool() || self.pending_exception.is_some() {
+                        return Ok(Value::from_bool(false));
+                    }
+                    index += character.len_utf16() as i32;
                 }
             }
             return Ok(Value::from_bool(true));
@@ -2960,6 +3046,7 @@ impl Interpreter {
             queue.push_back(class_name.to_string());
         }
 
+        let key = (method_name.to_owned(), descriptor.to_owned());
         let mut visited = std::collections::HashSet::new();
         let (this_class, declared_descriptor, bsm, code) = 'lookup: loop {
             let Some(curr) = queue.pop_front() else {
@@ -2979,7 +3066,7 @@ impl Interpreter {
                 return Ok(Value::NULL);
             };
 
-            if !visited.insert(curr.clone()) {
+            if visited.contains(&curr) {
                 continue;
             }
 
@@ -2988,9 +3075,7 @@ impl Interpreter {
                 continue;
             };
 
-            let method = c
-                .methods
-                .get(&(method_name.to_string(), descriptor.to_string()));
+            let method = c.methods.get(&key);
 
             if let Some(m) = method {
                 if let Some(code) = &m.code {
@@ -3003,6 +3088,7 @@ impl Interpreter {
                 }
             }
 
+            visited.insert(curr);
             if let Some(super_name) = &c.super_class {
                 queue.push_back(super_name.clone());
             }

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 /// The heap storing all allocated Java objects.
 #[derive(Default, Debug)]
 pub struct Heap {
+    pub gui_font: crate::gui_text::GuiFont,
     objects: Vec<Option<JavaObject>>,
     interned_strings: HashMap<String, usize>,
     interned_classes: HashMap<String, usize>,
@@ -184,6 +185,7 @@ fn default_properties() -> BTreeMap<String, String> {
 impl Heap {
     pub fn new() -> Self {
         Self {
+            gui_font: Default::default(),
             objects: Vec::new(),
             interned_strings: HashMap::new(),
             interned_classes: HashMap::new(),

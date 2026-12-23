@@ -351,12 +351,6 @@ fn text_inner(heap: &Heap, val: &Value, depth: usize, left: &mut usize) -> Strin
             return s.to_string();
         }
         if let Some(JavaObject::Instance { class_name, fields }) = heap.get(id) {
-            if class_name == "net/minecraft/util/FormattedCharSequence" {
-                return fields
-                    .get("text")
-                    .map(|inner| text_inner(heap, inner, depth + 1, left))
-                    .unwrap_or_default();
-            }
             if class_name == "java/lang/Boolean" {
                 if let Some(inner) = fields.get("value") {
                     return if inner.as_bool() { "true" } else { "false" }.to_string();
@@ -413,27 +407,6 @@ fn text_inner(heap: &Heap, val: &Value, depth: usize, left: &mut usize) -> Strin
     value_to_string(heap, val)
 }
 
-/// A `FormattedCharSequence` carrying `text`, and optionally the line's ARGB
-/// color so `extractText` keeps a tooltip line's color when the component
-/// passes `-1` (the text style's own color).
-fn alloc_formatted_char_sequence_colored(
-    heap: &mut Heap,
-    text: String,
-    color: Option<i32>,
-) -> Value {
-    let sid = heap.alloc_string(text);
-    let mut fields = HashMap::new();
-    fields.insert("text".into(), Value::Object(Some(sid)));
-    if let Some(color) = color {
-        fields.insert("color".into(), Value::Int(color));
-    }
-    let id = heap.alloc(JavaObject::Instance {
-        class_name: "net/minecraft/util/FormattedCharSequence".into(),
-        fields,
-    });
-    Value::Object(Some(id))
-}
-
 /// The ARGB color a formatted sequence carries, when it has one.
 fn formatted_sequence_color(heap: &Heap, value: &Value) -> Option<i32> {
     let id = value.as_obj()?;
@@ -449,37 +422,8 @@ fn formatted_sequence_color(heap: &Heap, value: &Value) -> Option<i32> {
     }
 }
 
-/// The text a formatted sequence or a composite of them displays. `composite`
-/// and `fromList` take a list or an array of sequences, which `text_of_value`
-/// alone would stringify as an opaque object.
-fn formatted_text_of_value(heap: &Heap, val: &Value) -> String {
-    if let Some(id) = val.as_obj() {
-        match heap.get(id) {
-            Some(JavaObject::List(items))
-            | Some(JavaObject::Set(items))
-            | Some(JavaObject::Stream(items)) => {
-                return items.iter().map(|item| text_of_value(heap, item)).collect();
-            }
-            Some(JavaObject::Array { elements, .. }) => {
-                return elements
-                    .iter()
-                    .map(|item| text_of_value(heap, item))
-                    .collect();
-            }
-            _ => {}
-        }
-    }
-    text_of_value(heap, val)
-}
-
-/// Font width in GUI pixels. The runtime has no glyph atlas, so text layout
-/// uses the vanilla-like 6 pixel advance (4 for a space). The host draws the
-/// same strings with its own font, so this only affects the layout arithmetic
-/// mods do themselves.
-fn text_width(text: &str) -> i32 {
-    text.chars()
-        .map(|c| if c == ' ' { 4 } else { 6 })
-        .sum::<i32>()
+fn text_width(heap: &Heap, text: &str) -> i32 {
+    heap.gui_font.width(&serde_json::Value::String(text.into()))
 }
 
 /// The resource id of a `Identifier`/`ResourceLocation` object.
@@ -2133,10 +2077,6 @@ fn gui_pose_matrix(heap: &Heap, graphics: usize) -> [f32; 6] {
     }
 }
 
-/// Apply the GUI pose to a draw in the recording graphics, then record it.
-/// Rectangles (fill, gradient, scissor) transform both corners and take the
-/// bounds. Text, blits and items move and scale but are not rotated: the host
-/// has no rotated text or sprite path, so rotation is not applied to them.
 fn push_gui_draw(heap: &mut Heap, graphics: usize, draw: GuiDraw) {
     let m = gui_pose_matrix(heap, graphics);
     let [m00, m01, m10, m11, m20, m21] = m;
@@ -2145,13 +2085,12 @@ fn push_gui_draw(heap: &mut Heap, graphics: usize, draw: GuiDraw) {
         (m00 * x + m10 * y + m20, m01 * x + m11 * y + m21)
     };
     let rect = |x1: i32, y1: i32, x2: i32, y2: i32| -> (i32, i32, i32, i32) {
-        let (ax, ay) = point(x1, y1);
-        let (bx, by) = point(x2, y2);
+        let corners = [point(x1, y1), point(x1, y2), point(x2, y1), point(x2, y2)];
         (
-            ax.min(bx).round() as i32,
-            ay.min(by).round() as i32,
-            ax.max(bx).round() as i32,
-            ay.max(by).round() as i32,
+            corners.iter().map(|p| p.0).fold(f32::INFINITY, f32::min).round() as i32,
+            corners.iter().map(|p| p.1).fold(f32::INFINITY, f32::min).round() as i32,
+            corners.iter().map(|p| p.0).fold(f32::NEG_INFINITY, f32::max).round() as i32,
+            corners.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max).round() as i32,
         )
     };
     let scale_x = m00.hypot(m01);
@@ -2206,16 +2145,20 @@ fn push_gui_draw(heap: &mut Heap, graphics: usize, draw: GuiDraw) {
             }
         }
         GuiDraw::Scissor { x1, y1, x2, y2 } => {
-            let (x1, y1, x2, y2) = rect(x1, y1, x2, y2);
+            let (x1, y1, x2, y2) = if x1 >= x2 || y1 >= y2 { (0, 0, 0, 0) } else { rect(x1, y1, x2, y2) };
             GuiDraw::Scissor { x1, y1, x2, y2 }
         }
-        GuiDraw::Text { text, x, y, color } => {
+        GuiDraw::Text { text, x, y, color, component, shadow, .. } => {
             let (x, y) = point(x, y);
             GuiDraw::Text {
                 text,
                 x: x.round() as i32,
                 y: y.round() as i32,
                 color,
+                component,
+                matrix: [m00, m01, m10, m11],
+                subpixel: [x - x.round(), y - y.round()],
+                shadow,
             }
         }
         GuiDraw::Blit {
@@ -2799,16 +2742,7 @@ fn dispatch_builtin_inner(
     // labels keep their text instead of falling through to a real JDK/Minecraft
     // method whose fields the runtime does not carry.
     if method_name == "getVisualOrderText" && !args.is_empty() {
-        let text = if args[0].is_null() {
-            String::new()
-        } else {
-            text_of_value(heap, &args[0])
-        };
-        let color = args[0].as_obj().and_then(|id| match heap.get(id) {
-            Some(JavaObject::Instance { fields, .. }) => fields.get("color").map(Value::as_int),
-            _ => None,
-        });
-        return BuiltinResult::Handled(alloc_formatted_char_sequence_colored(heap, text, color));
+        return BuiltinResult::Handled(crate::gui_text::sequence_from_parts(heap, vec![args[0].clone()]));
     }
 
     // `FormattedCharSequence` is a functional interface in 26.3: its factories
@@ -2818,39 +2752,29 @@ fn dispatch_builtin_inner(
     // characters would stay invisible. Answer the factories with the runtime's
     // text-carrying sequence instead of executing them.
     if class_name == "net/minecraft/util/FormattedCharSequence" {
-        let built = match method_name {
-            "forward" | "backward" => {
-                let mut text = formatted_text_of_value(heap, args.first().unwrap_or(&Value::NULL));
-                if method_name == "backward" {
-                    text = text.chars().rev().collect();
-                }
-                let color = args
-                    .first()
-                    .and_then(|value| formatted_sequence_color(heap, value));
-                Some((text, color))
+        let sequence = match method_name {
+            "forward" | "backward" | "codepoint" => {
+                let first = args.first().unwrap_or(&Value::NULL);
+                let text = if method_name == "codepoint" {
+                    char::from_u32(first.as_int() as u32).map(|c| c.to_string()).unwrap_or_default()
+                } else {
+                    let text = text_of_value(heap, first);
+                    if method_name == "backward" { text.chars().rev().collect() } else { text }
+                };
+                Some(crate::gui_text::sequence_from_text(heap, text, args.get(1).cloned().unwrap_or(Value::NULL)))
             }
-            "codepoint" => Some((
-                char::from_u32(args.first().map(Value::as_int).unwrap_or(0) as u32)
-                    .map(|c| c.to_string())
-                    .unwrap_or_default(),
-                None,
-            )),
             "composite" | "fromPair" | "fromList" => {
-                let text = args
-                    .iter()
-                    .map(|value| formatted_text_of_value(heap, value))
-                    .collect::<String>();
-                let color = args
-                    .iter()
-                    .find_map(|value| formatted_sequence_color(heap, value));
-                Some((text, color))
+                let parts = args.iter().flat_map(|value| match value.as_obj().and_then(|id| heap.get(id)) {
+                    Some(JavaObject::List(items)) | Some(JavaObject::Set(items)) | Some(JavaObject::Stream(items)) => items.clone(),
+                    Some(JavaObject::Array { elements, .. }) => elements.clone(),
+                    _ => vec![value.clone()],
+                }).collect();
+                Some(crate::gui_text::sequence_from_parts(heap, parts))
             }
             _ => None,
         };
-        if let Some((text, color)) = built {
-            return BuiltinResult::Handled(alloc_formatted_char_sequence_colored(
-                heap, text, color,
-            ));
+        if let Some(sequence) = sequence {
+            return BuiltinResult::Handled(sequence);
         }
     }
 
@@ -7707,7 +7631,7 @@ fn dispatch_builtin_inner(
             let mut lines = Vec::new();
             let mut current = String::new();
             for word in text.split_inclusive(' ') {
-                if !current.is_empty() && text_width(&(current.clone() + word)) > max {
+                if !current.is_empty() && text_width(heap, &(current.clone() + word)) > max {
                     lines.push(heap.alloc_string(current.trim_end().to_string()));
                     current.clear();
                 }
@@ -7726,11 +7650,9 @@ fn dispatch_builtin_inner(
         }
     }
 
-    // Font: metrics used by screens for layout. GuiGraphicsExtractor carries
-    // the actual string, so measurement only needs a stable approximation.
     if class_name == "net/minecraft/client/gui/Font" {
         if method_name == "width" && args.len() >= 2 {
-            return BuiltinResult::Handled(Value::Int(text_width(&text_of_value(heap, &args[1]))));
+            return BuiltinResult::Handled(Value::Int(crate::gui_text::width(heap, &args[1])));
         } else if method_name == "lineHeight" {
             return BuiltinResult::Handled(Value::Int(9));
         } else if method_name == "plainSubstrByWidth" && args.len() >= 3 {
@@ -7740,7 +7662,7 @@ fn dispatch_builtin_inner(
             for c in text.chars() {
                 let mut next = out.clone();
                 next.push(c);
-                if text_width(&next) > max {
+                if text_width(heap, &next) > max {
                     break;
                 }
                 out = next;
@@ -7748,31 +7670,12 @@ fn dispatch_builtin_inner(
             let sid = heap.alloc_string(out);
             return BuiltinResult::Handled(Value::Object(Some(sid)));
         } else if method_name == "split" && args.len() >= 3 {
-            let text = text_of_value(heap, &args[1]);
-            let max = args[2].as_int().max(1);
-            let mut lines = Vec::new();
-            let mut current = String::new();
-            for word in text.split_inclusive(' ') {
-                if !current.is_empty() && text_width(&(current.clone() + word)) > max {
-                    lines.push(current.trim_end().to_string());
-                    current.clear();
-                }
-                current.push_str(word);
-            }
-            if !current.is_empty() {
-                lines.push(current.trim_end().to_string());
-            }
-            let values = lines
-                .into_iter()
-                .map(|line| alloc_formatted_char_sequence_colored(heap, line, None))
-                .collect();
+            let values = crate::gui_text::wrap(heap, &args[1], args[2].as_int());
             let list = heap.alloc_list(values);
             return BuiltinResult::Handled(Value::Object(Some(list)));
         } else if method_name == "wordWrapHeight" && args.len() >= 3 {
-            let text = text_of_value(heap, &args[1]);
-            let max = args[2].as_int().max(1);
-            let lines = (text_width(&text) + max - 1) / max;
-            return BuiltinResult::Handled(Value::Int(lines.max(1) * 9));
+            let lines = crate::gui_text::wrap(heap, &args[1], args[2].as_int());
+            return BuiltinResult::Handled(Value::Int(lines.len().max(1) as i32 * 9));
         }
     }
 
@@ -7873,7 +7776,7 @@ fn dispatch_builtin_inner(
                     args[5].as_int(),
                 );
                 (
-                    x0 + (x1 - x0 - text_width(&text)) / 2,
+                    x0 + (x1 - x0 - text_value.map_or(0, |v| crate::gui_text::width(heap, v))) / 2,
                     y0 + (y1 - y0 - 8) / 2,
                 )
             }
@@ -7896,6 +7799,10 @@ fn dispatch_builtin_inner(
                     x,
                     y,
                     color: 0xFFFF_FFFFu32 as i32,
+                    component: text_value.and_then(|v| crate::gui_text::component(heap, v)),
+                    matrix: [1.0, 0.0, 0.0, 1.0],
+                    subpixel: [0.0, 0.0],
+                    shadow: true,
                 },
             );
         }
@@ -7969,7 +7876,7 @@ fn dispatch_builtin_inner(
             }
             let mut x = args[3].as_int();
             if method_name == "centeredText" {
-                x -= text_width(&text) / 2;
+                x -= crate::gui_text::width(heap, &args[2]) / 2;
             }
             let mut color = args[5].as_int();
             if color == -1
@@ -7982,21 +7889,28 @@ fn dispatch_builtin_inner(
                 x,
                 y: args[4].as_int(),
                 color,
+                component: crate::gui_text::component(heap, &args[2]),
+                matrix: [1.0, 0.0, 0.0, 1.0],
+                subpixel: [0.0, 0.0],
+                shadow: if descriptor.ends_with("Z)V") { args.last().is_some_and(Value::as_bool) } else { true },
             });
         } else if method_name == "textWithWordWrap" && args.len() >= 7 {
-            let mut text = text_of_value(heap, &args[2]);
-            if text.starts_with("[Object ") || text == "null" {
-                text.clear();
+            let lines = crate::gui_text::wrap(heap, &args[2], args[5].as_int());
+            if let Some(graphics) = args[0].as_obj() {
+                for (i, line) in lines.iter().enumerate() {
+                    push_gui_draw(heap, graphics, GuiDraw::Text {
+                        text: text_of_value(heap, line),
+                        x: args[3].as_int(),
+                        y: args[4].as_int() + i as i32 * 9,
+                        color: args[6].as_int(),
+                        component: crate::gui_text::component(heap, line),
+                        matrix: [1.0, 0.0, 0.0, 1.0],
+                        subpixel: [0.0, 0.0],
+                        shadow: if descriptor.ends_with("Z)V") { args.last().is_some_and(Value::as_bool) } else { true },
+                    });
+                }
             }
-            draw = Some(GuiDraw::Text {
-                text,
-                x: args[3].as_int(),
-                y: args[4].as_int(),
-                color: args
-                    .get(6)
-                    .map(Value::as_int)
-                    .unwrap_or(0xFFFF_FFFFu32 as i32),
-            });
+            return BuiltinResult::Handled(Value::NULL);
         } else if (method_name == "blit" || method_name == "blitSprite") && args.len() >= 5 {
             // Pipeline-taking overloads carry the pipeline before the texture.
             let texture = identifier_argument(heap, args, 1);
@@ -10008,22 +9922,8 @@ fn dispatch_builtin_inner(
             let sid = heap.alloc_string(val);
             return BuiltinResult::Handled(Value::Object(Some(sid)));
         } else if method_name == "getVisualOrder" {
-            let text = args
-                .get(1)
-                .filter(|v| !v.is_null())
-                .map(|v| text_of_value(heap, v))
-                .unwrap_or_default();
-            let color = args.get(1).and_then(|value| {
-                value.as_obj().and_then(|id| match heap.get(id) {
-                    Some(JavaObject::Instance { fields, .. }) => {
-                        fields.get("color").map(Value::as_int)
-                    }
-                    _ => None,
-                })
-            });
-            return BuiltinResult::Handled(alloc_formatted_char_sequence_colored(
-                heap, text, color,
-            ));
+            let parts = args.get(1).cloned().into_iter().collect();
+            return BuiltinResult::Handled(crate::gui_text::sequence_from_parts(heap, parts));
         }
     }
 
@@ -10101,6 +10001,35 @@ pub(crate) fn direction_of(heap: &Heap, value: &Value) -> Option<Direction> {
 #[cfg(test)]
 mod tests {
     use super::{ParticleLayout, particle_layout};
+
+    #[test]
+    fn text_draw_keeps_fractional_origin_and_full_pose() {
+        use super::*;
+        let mut heap = Heap::new();
+        let pose = heap.alloc(JavaObject::Instance {
+            class_name: "org/joml/Matrix3x2fStack".into(),
+            fields: [
+                ("m00".into(), Value::Float(0.5)),
+                ("m01".into(), Value::Float(0.25)),
+                ("m10".into(), Value::Float(-0.25)),
+                ("m11".into(), Value::Float(0.5)),
+                ("m20".into(), Value::Float(10.25)),
+                ("m21".into(), Value::Float(20.0)),
+            ].into(),
+        });
+        let graphics = heap.alloc_native(GuiGraphics::new(100, 100));
+        heap.get_native_mut::<GuiGraphics>(graphics).unwrap().pose = Some(pose);
+        push_gui_draw(&mut heap, graphics, GuiDraw::Text {
+            text: "abc".into(), x: 3, y: 4, color: -1,
+            component: None, matrix: [1., 0., 0., 1.], subpixel: [0.; 2], shadow: false,
+        });
+        let draw = &heap.get_native::<GuiGraphics>(graphics).unwrap().draws[0];
+        assert_eq!(draw, &GuiDraw::Text {
+            text: "abc".into(), x: 11, y: 23, color: -1,
+            component: None, matrix: [0.5, 0.25, -0.25, 0.5], subpixel: [-0.25, -0.25], shadow: false,
+        });
+    }
+
 
     #[test]
     fn every_26_3_send_particles_overload_keeps_its_argument_positions() {

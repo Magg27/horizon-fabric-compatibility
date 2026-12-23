@@ -35,6 +35,10 @@ pub enum GuiDraw {
         x: i32,
         y: i32,
         color: i32,
+        component: Option<serde_json::Value>,
+        matrix: [f32; 4],
+        subpixel: [f32; 2],
+        shadow: bool,
     },
     /// An item model at a GUI position. `rotation` is degrees about the
     /// vertical axis; the host draws the model with its own item renderer.

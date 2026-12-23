@@ -13,18 +13,76 @@ pub struct ListedPlayer {
     pub list_order: i32,
     pub show_hat: bool,
     pub skin: String,
-    pub display: Option<String>,
+    pub display: Option<serde_json::Value>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerListFrame {
     pub width: i32,
     pub height: i32,
     pub online: bool,
-    pub header: Option<String>,
-    pub footer: Option<String>,
+    pub header: Option<serde_json::Value>,
+    pub footer: Option<serde_json::Value>,
     pub players: Vec<ListedPlayer>,
 }
+#[derive(Default)]
+pub(super) struct PlayerListState {
+    visible: bool,
+    players: HashMap<u128, (ListedPlayer, Value)>,
+    connection: Option<(Value, Value)>,
+    header: Option<(serde_json::Value, Value)>,
+    footer: Option<(serde_json::Value, Value)>,
+}
+
 impl FabricBridge {
+    pub fn reset_player_list(&mut self) {
+        if let Err(error) = self.set_player_list_visible(false) {
+            log::warn!("Fabric player list visibility callback failed: {error}");
+        }
+        self.tab_state = PlayerListState::default();
+    }
+
+    pub fn set_player_list_visible(&mut self, visible: bool) -> Result<()> {
+        if self.tab_state.visible == visible {
+            return Ok(());
+        }
+        let Some(overlay) = self.interp.heap.get_singleton(OVERLAY) else {
+            return Ok(());
+        };
+        let old_connection = self.interp.heap.tab_connection;
+        self.interp.heap.tab_connection = self
+            .tab_state
+            .connection
+            .as_ref()
+            .and_then(|(connection, _)| connection.as_obj());
+        let result = self.interp.dispatch_host_head(
+            OVERLAY,
+            "setVisible",
+            "(Z)V",
+            &[Value::Object(Some(overlay)), Value::from_bool(visible)],
+            ENTRYPOINT_BUDGET,
+        );
+        self.interp.heap.tab_connection = old_connection;
+        if result?.is_none() {
+            self.tab_state.visible = visible;
+            if let Some(JavaObject::Instance { fields, .. }) = self.interp.heap.get_mut(overlay) {
+                fields.insert("visible".into(), Value::from_bool(visible));
+            }
+        }
+        Ok(())
+    }
+
+    fn cached_tab_component(
+        &mut self,
+        old: Option<(serde_json::Value, Value)>,
+        new: Option<&serde_json::Value>,
+    ) -> Option<(serde_json::Value, Value)> {
+        let new = new?;
+        if old.as_ref().is_some_and(|(value, _)| value == new) {
+            return old;
+        }
+        Some((new.clone(), self.tab_component(Some(new))))
+    }
+
     pub fn has_player_list_hook(&self) -> bool {
         self.interp.has_host_head(OVERLAY, METHOD, DESC)
     }
@@ -39,16 +97,10 @@ impl FabricBridge {
             }),
         ))
     }
-    fn tab_component(&mut self, s: Option<&str>) -> Value {
-        let Some(s) = s else {
-            return Value::NULL;
-        };
-        let text = Value::Object(Some(self.interp.heap.alloc_string(s)));
-        let list = Value::Object(Some(self.interp.heap.alloc_list(Vec::new())));
-        self.tab_instance(
-            "net/minecraft/network/chat/MutableComponent",
-            &[("text", text), ("siblings", list)],
-        )
+    fn tab_component(&mut self, value: Option<&serde_json::Value>) -> Value {
+        value.map_or(Value::NULL, |node| {
+            crate::gui_text::decode(&mut self.interp.heap, node, 0)
+        })
     }
     fn tab_player(&mut self, p: &ListedPlayer) -> Value {
         let uuid = self.tab_instance(
@@ -68,7 +120,7 @@ impl FabricBridge {
             "net/minecraft/world/entity/player/PlayerSkin",
             &[("texture", texture)],
         );
-        let display = self.tab_component(p.display.as_deref());
+        let display = self.tab_component(p.display.as_ref());
         let mode = self.interp.resolve_static_field(
             "net/minecraft/world/level/GameType",
             match p.game_mode {
@@ -98,6 +150,7 @@ impl FabricBridge {
         if self.interp.heap.tab_connection.is_some() {
             return Ok(None);
         }
+        let start = std::time::Instant::now();
         let mc = self.interp.execute_method(
             "net/minecraft/client/Minecraft",
             "getInstance",
@@ -148,35 +201,103 @@ impl FabricBridge {
             self.interp.heap.set_singleton(OVERLAY, id);
             id
         };
-        let header = self.tab_component(frame.header.as_deref());
-        let footer = self.tab_component(frame.footer.as_deref());
+        let mut state = std::mem::take(&mut self.tab_state);
+        state.header = self.cached_tab_component(state.header.take(), frame.header.as_ref());
+        state.footer = self.cached_tab_component(state.footer.take(), frame.footer.as_ref());
+        let header = state
+            .header
+            .as_ref()
+            .map_or(Value::NULL, |(_, value)| value.clone());
+        let footer = state
+            .footer
+            .as_ref()
+            .map_or(Value::NULL, |(_, value)| value.clone());
         if let Some(JavaObject::Instance { fields, .. }) = self.interp.heap.get_mut(overlay) {
             fields.insert("minecraft".into(), mc);
             fields.insert("header".into(), header);
             fields.insert("footer".into(), footer);
         }
-        let rows = frame.players.iter().map(|p| self.tab_player(p)).collect();
+        let mut players = HashMap::with_capacity(frame.players.len());
+        let mut rows = Vec::with_capacity(frame.players.len());
+        for player in &frame.players {
+            let old = state.players.remove(&player.uuid);
+            let value = if let Some((old_player, value)) = old {
+                if old_player == *player {
+                    value
+                } else {
+                    let replacement = self.tab_player(player);
+                    let new_fields = replacement
+                        .as_obj()
+                        .and_then(|id| self.interp.heap.get(id))
+                        .and_then(|obj| match obj {
+                            JavaObject::Instance { fields, .. } => Some(fields.clone()),
+                            _ => None,
+                        });
+                    if let Some(new_fields) = new_fields
+                        && let Some(JavaObject::Instance { fields, .. }) =
+                            value.as_obj().and_then(|id| self.interp.heap.get_mut(id))
+                    {
+                        for (key, new_value) in new_fields {
+                            if (key == "profile" && old_player.name == player.name)
+                                || (key == "skin" && old_player.skin == player.skin)
+                                || (key == "tabListDisplayName"
+                                    && old_player.display == player.display)
+                            {
+                                continue;
+                            }
+                            fields.insert(key, new_value);
+                        }
+                    }
+                    value
+                }
+            } else {
+                self.tab_player(player)
+            };
+            rows.push(value.clone());
+            players.insert(player.uuid, (player.clone(), value));
+        }
+        state.players = players;
         let list = Value::Object(Some(self.interp.heap.alloc_list(rows)));
-        let board = self.tab_instance("net/minecraft/world/scores/Scoreboard", &[]);
-        self.interp.execute_method(
-            "net/minecraft/world/scores/Scoreboard",
-            "<init>",
-            "()V",
-            &[board.clone()],
-        )?;
-        let connection = self.tab_instance(
-            CONNECTION,
-            &[
-                ("listedPlayers", list),
-                ("scoreboard", board.clone()),
-                ("onlineMode", Value::from_bool(frame.online)),
-            ],
-        );
+        let (connection, board) = if let Some((connection, board)) = state.connection.clone() {
+            if let Some(JavaObject::Instance { fields, .. }) = connection
+                .as_obj()
+                .and_then(|id| self.interp.heap.get_mut(id))
+            {
+                fields.insert("listedPlayers".into(), list);
+                fields.insert("onlineMode".into(), Value::from_bool(frame.online));
+            }
+            (connection, board)
+        } else {
+            let board = self.tab_instance("net/minecraft/world/scores/Scoreboard", &[]);
+            self.interp.execute_method(
+                "net/minecraft/world/scores/Scoreboard",
+                "<init>",
+                "()V",
+                &[board.clone()],
+            )?;
+            let connection = self.tab_instance(
+                CONNECTION,
+                &[
+                    ("listedPlayers", list),
+                    ("scoreboard", board.clone()),
+                    ("onlineMode", Value::from_bool(frame.online)),
+                ],
+            );
+            state.connection = Some((connection.clone(), board.clone()));
+            (connection, board)
+        };
+        self.tab_state = state;
+        self.set_player_list_visible(true)?;
         let graphics = self
             .interp
             .heap
             .alloc_native(GuiGraphics::new(frame.width, frame.height));
         self.interp.heap.tab_connection = connection.as_obj();
+        let prepared = start.elapsed();
+        let hook_start = std::time::Instant::now();
+        if std::env::var_os("HFC_PROFILE_METHODS").is_some() {
+            self.interp.profile_methods = Some(Default::default());
+        }
         let result = self.interp.dispatch_host_head(
             OVERLAY,
             METHOD,
@@ -190,6 +311,14 @@ impl FabricBridge {
             ],
             ENTRYPOINT_BUDGET,
         );
+        let hook = hook_start.elapsed();
+        if let Some(methods) = self.interp.profile_methods.take() {
+            let mut rows: Vec<_> = methods.into_iter().collect();
+            rows.sort_by_key(|(_, (_, time))| std::cmp::Reverse(*time));
+            for ((class, method), (count, time)) in rows.into_iter().take(12) {
+                eprintln!("{time:?} {count:6} {class}.{method}");
+            }
+        }
         self.interp.heap.tab_connection = None;
         let cancelled = result?.is_some();
         let draws = self
@@ -198,6 +327,12 @@ impl FabricBridge {
             .get_native::<GuiGraphics>(graphics)
             .map(|g| g.draws.clone())
             .unwrap_or_default();
+        if std::env::var_os("HFC_PROFILE_PLAYER_LIST").is_some() {
+            eprintln!(
+                "HFC player list profile: prepare={prepared:?} callback={hook:?} total={:?}",
+                start.elapsed()
+            );
+        }
         Ok((cancelled && !draws.is_empty()).then_some(draws))
     }
 }

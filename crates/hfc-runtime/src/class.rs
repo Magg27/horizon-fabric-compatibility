@@ -488,7 +488,7 @@ pub struct Class {
     pub fields: HashMap<String, FieldInfo>,
     pub static_fields: HashMap<String, Value>,
     pub methods: HashMap<(String, String), MethodInfo>,
-    pub bootstrap_methods: Vec<BootstrapMethodInfo>,
+    pub bootstrap_methods: std::sync::Arc<[BootstrapMethodInfo]>,
     pub static_initialized: bool,
     /// Class-level annotations (`@Mixin` on a mixin class).
     pub annotations: Vec<AnnotationInfo>,
@@ -770,7 +770,7 @@ impl Class {
                 }
             }
         }
-        for bootstrap in &self.bootstrap_methods {
+        for bootstrap in self.bootstrap_methods.iter() {
             collect_descriptor_classes(&bootstrap.target_class, &mut out);
             collect_descriptor_classes(&bootstrap.target_desc, &mut out);
         }
@@ -945,7 +945,7 @@ impl Class {
             fields,
             static_fields,
             methods,
-            bootstrap_methods,
+            bootstrap_methods: bootstrap_methods.into(),
             static_initialized: false,
             annotations: annotation_attributes(&parsed.attributes),
         })

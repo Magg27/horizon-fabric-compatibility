@@ -261,6 +261,7 @@ const BLOCK_SHAPE_BUDGET: u64 = 100_000_000;
 /// The Fabric compatibility bridge managing mod execution.
 pub struct FabricBridge {
     pub interp: Interpreter,
+    tab_state: player_list::PlayerListState,
     pub entrypoints: Vec<ModEntrypoint>,
     pub mods: Vec<FabricModMetadata>,
     pub raw_translations: HashMap<String, HashMap<String, String>>,
@@ -362,6 +363,7 @@ impl FabricBridge {
     pub fn new() -> Self {
         Self {
             interp: Interpreter::new(),
+            tab_state: Default::default(),
             entrypoints: Vec::new(),
             mods: Vec::new(),
             raw_translations: HashMap::new(),
@@ -524,6 +526,7 @@ impl FabricBridge {
     pub fn with_loader(loader: ClassLoader) -> Self {
         Self {
             interp: Interpreter::with_loader(loader),
+            tab_state: Default::default(),
             entrypoints: Vec::new(),
             mods: Vec::new(),
             raw_translations: HashMap::new(),
