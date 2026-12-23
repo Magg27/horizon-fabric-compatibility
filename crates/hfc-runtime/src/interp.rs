@@ -525,6 +525,7 @@ impl Interpreter {
                             self.pending_exception = outer_exception;
                             return Ok(());
                         }
+                        log::warn!("Static initializer of {class_name} threw {}", self.describe_exception(&cause));
                         let wrapped = self.new_exception_with(
                             "java/lang/ExceptionInInitializerError",
                             "(Ljava/lang/Throwable;)V",
@@ -5220,6 +5221,43 @@ impl Interpreter {
                         continue;
                     }
 
+                    if let Some(b) = bsm
+                        && b.bootstrap_class == "java/lang/runtime/ObjectMethods"
+                        && name == "equals"
+                    {
+                        let left = captured.first().cloned().unwrap_or(Value::NULL);
+                        let right = captured.get(1).cloned().unwrap_or(Value::NULL);
+                        let equal = if left == right {
+                            true
+                        } else if let (
+                            Some(JavaObject::Instance { class_name: left_class, fields: left_fields }),
+                            Some(JavaObject::Instance { class_name: right_class, fields: right_fields }),
+                        ) = (
+                            left.as_obj().and_then(|id| self.heap.get(id)),
+                            right.as_obj().and_then(|id| self.heap.get(id)),
+                        ) && left_class == right_class {
+                            let components: Vec<_> = b.string_arguments.first()
+                                .into_iter().flat_map(|names| names.split(';'))
+                                .filter(|name| !name.is_empty())
+                                .map(|name| (
+                                    left_fields.get(name).cloned().unwrap_or(Value::NULL),
+                                    right_fields.get(name).cloned().unwrap_or(Value::NULL),
+                                )).collect();
+                            let mut equal = true;
+                            for (left, right) in components {
+                                if !self.record_component_equal(&left, &right)? {
+                                    equal = false;
+                                    break;
+                                }
+                            }
+                            equal
+                        } else {
+                            false
+                        };
+                        stack.push(Value::from_bool(equal));
+                        continue;
+                    }
+
                     let return_type = extract_return_type(descriptor);
                     // `LambdaMetafactory.altMetafactory` adds interfaces to the
                     // lambda: `Serializable` (flag 1) and `markers` (flag 2).
@@ -5607,6 +5645,36 @@ impl Interpreter {
             current = class.super_class.clone();
         }
         None
+    }
+
+    fn record_component_equal(&mut self, left: &Value, right: &Value) -> Result<bool> {
+        match (left, right) {
+            (Value::Float(a), Value::Float(b)) => return Ok(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())),
+            (Value::Double(a), Value::Double(b)) => return Ok(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())),
+            _ => {}
+        }
+        if crate::builtins::java_equals(&self.heap, left, right) {
+            return Ok(true);
+        }
+        let (Some(a), Some(b)) = (left.as_obj(), right.as_obj()) else {
+            return Ok(false);
+        };
+        if let (Some(JavaObject::List(a)), Some(JavaObject::List(b))) = (self.heap.get(a), self.heap.get(b)) {
+            if a.len() != b.len() {
+                return Ok(false);
+            }
+            let pairs: Vec<_> = a.iter().cloned().zip(b.iter().cloned()).collect();
+            for (a, b) in pairs {
+                if !self.record_component_equal(&a, &b)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        let Some(class) = self.heap.get(a).map(|object| object.class_name().to_owned()) else {
+            return Ok(false);
+        };
+        Ok(self.execute_method(&class, "equals", "(Ljava/lang/Object;)Z", &[left.clone(), right.clone()])?.as_bool())
     }
 
     fn values_equal(&self, a: &Value, b: &Value) -> bool {

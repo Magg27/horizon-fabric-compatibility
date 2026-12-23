@@ -13,7 +13,7 @@
 # --- Objects --------------------------------------------------------------
 "Objects.dispatch" = "a super.field access reads the subclass's shadowing field instead of the superclass's"
 "Objects.super_field" = "super.field and a field access through the superclass both read the runtime object's (subclass) field"
-"Objects.record" = "record equals/hashCode/toString run ObjectMethods (invokedynamic), which the runtime does not implement"
+"Objects.record" = "record hashCode/toString use ObjectMethods bootstraps not yet implemented"
 
 # --- Collections ----------------------------------------------------------
 "Collections.immutable" = "List.of's immutable list implementation is not carried and add does not throw UnsupportedOperationException"

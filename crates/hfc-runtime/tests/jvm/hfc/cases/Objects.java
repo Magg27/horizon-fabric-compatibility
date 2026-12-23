@@ -84,6 +84,8 @@ public final class Objects {
         Point q = new Point(2, 3);
         out.append("record=").append(p.equals(q)).append(',').append(p.hashCode() == q.hashCode())
                 .append(',').append(p).append(',').append(p.sum()).append('\n');
+        out.append("record_equality=").append(p.equals(q)).append(',').append(p.equals(new Point(2, 4)))
+                .append(',').append(p.equals(null)).append(',').append(p.equals("Point")).append('\n');
         String neg;
         try { new Point(-1, 0); neg = "no"; } catch (IllegalArgumentException e) { neg = e.getMessage(); }
         out.append("record_check=").append(neg).append('\n');
