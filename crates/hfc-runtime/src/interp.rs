@@ -1706,6 +1706,7 @@ impl Interpreter {
         log::trace!("Execute: {class_name}.{method_name}{descriptor}");
 
         if class_name == "net/minecraft/network/chat/Style" && args.len() == 1
+            && !self.mixin_injectors.contains_key(&(class_name.to_owned(), method_name.to_owned()))
             && let Some(JavaObject::Instance { class_name: actual, fields }) = args[0].as_obj().and_then(|id| self.heap.get(id))
             && actual == class_name
         {
@@ -1736,6 +1737,8 @@ impl Interpreter {
 
         if matches!(class_name, "java/lang/StringBuilder" | "java/lang/AbstractStringBuilder")
             && method_name == "appendCodePoint"
+            && !self.mixin_injectors.contains_key(&("java/lang/StringBuilder".into(), method_name.into()))
+            && !self.mixin_injectors.contains_key(&("java/lang/AbstractStringBuilder".into(), method_name.into()))
             && let [receiver, codepoint] = args
             && let Some(id) = receiver.as_obj()
             && matches!(self.heap.get(id), Some(JavaObject::String(_)))
