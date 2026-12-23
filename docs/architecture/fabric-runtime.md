@@ -253,8 +253,10 @@ native command path. A cancelled callback prevents forwarding; an uncancelled
 callback leaves the ordinary command path intact. Callback failures are logged
 and block forwarding rather than sending a potentially local command to the
 server. The hook uses a synthetic listener receiver and a bounded instruction
-budget. It does not yet supply the server command dispatcher, run
-`handleCommands` callbacks or render chat feedback. Command registration,
+budget. Calls through `Gui.chatListener().handleSystemMessage` queue plain text
+for the host chat or overlay until the next client tick. The queue retains the
+latest 256 messages. Formatting and interactive spans are lost. The bridge does
+not supply the server dispatcher or run `handleCommands` callbacks. Command registration,
 suggestions and full client state remain unsupported by this path. The
 real-classpath test checks a synthetic mod's callback against the actual
 Minecraft method, including cancellation, ordinary command fall-through and

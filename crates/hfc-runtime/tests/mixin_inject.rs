@@ -920,6 +920,9 @@ public class Probe {
         Minecraft client = Minecraft.getInstance();
         if (!client.isSameThread()) return -1;
         client.execute(() -> witness = 1);
+        var chat = client.gui.chatListener();
+        chat.handleSystemMessage(net.minecraft.network.chat.Component.literal("one").append(" two"), false);
+        chat.handleSystemMessage(net.minecraft.network.chat.Component.literal("three"), true);
         client.schedule(() -> witness = witness * 10 + 2);
         client.schedule(() -> witness = witness * 10 + 3);
         return witness;
@@ -938,7 +941,10 @@ public class Probe {
 "#;
     compile(
         &java,
-        &[("example/executor/Probe.java", source)],
+        &[
+            ("example/executor/Probe.java", source),
+            ("com/mojang/brigadier/Message.java", "package com.mojang.brigadier; public interface Message { String getString(); }"),
+        ],
         &dir,
         Some(&client),
     )
@@ -974,6 +980,11 @@ public class Probe {
     assert_eq!(static_int(&bridge, class, "witness"), Some(1));
     bridge.client_tick();
     assert_eq!(static_int(&bridge, class, "witness"), Some(123));
+    assert_eq!(
+        Vec::from(bridge.take_client_chat()),
+        vec![("one two".to_string(), false), ("three".to_string(), true)]
+    );
+    assert!(bridge.take_client_chat().is_empty());
     assert_eq!(
         bridge
             .interp

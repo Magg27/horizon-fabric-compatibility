@@ -5,6 +5,10 @@ const SEND_COMMAND: &str = "sendCommand";
 const COMMAND_DESCRIPTOR: &str = "(Ljava/lang/String;)V";
 
 impl FabricBridge {
+    pub fn take_client_chat(&mut self) -> std::collections::VecDeque<(String, bool)> {
+        std::mem::take(&mut self.interp.heap.client_chat)
+    }
+
     pub fn intercept_client_command(&mut self, command: &str) -> Result<Flow> {
         if !self
             .interp

@@ -7554,6 +7554,35 @@ fn dispatch_builtin_inner(
         return BuiltinResult::Handled(Value::Int(-1));
     }
 
+    const CHAT: &str = "net/minecraft/client/multiplayer/chat/ChatListener";
+    if class_name == "net/minecraft/client/gui/Gui"
+        && method_name == "chatListener"
+        && descriptor == "()Lnet/minecraft/client/multiplayer/chat/ChatListener;"
+    {
+        let chat = heap.get_singleton(CHAT).unwrap_or_else(|| {
+            let id = heap.alloc(JavaObject::Instance {
+                class_name: CHAT.into(),
+                fields: HashMap::new(),
+            });
+            heap.set_singleton(CHAT, id);
+            id
+        });
+        return BuiltinResult::Handled(Value::Object(Some(chat)));
+    }
+    if class_name == CHAT
+        && method_name == "handleSystemMessage"
+        && descriptor == "(Lnet/minecraft/network/chat/Component;Z)V"
+        && let [receiver, message, overlay] = args
+        && receiver.as_obj().is_some_and(|id| heap.get_singleton(CHAT) == Some(id))
+    {
+        let text = text_of_value(heap, message);
+        if heap.client_chat.len() >= 256 {
+            heap.client_chat.pop_front();
+        }
+        heap.client_chat.push_back((text, overlay.as_bool()));
+        return BuiltinResult::Handled(Value::NULL);
+    }
+
     // Gui.setScreen shows a screen and keeps it where mods read it back from.
     if class_name == "net/minecraft/client/gui/Gui" {
         if method_name == "setScreen" && args.len() >= 2 {

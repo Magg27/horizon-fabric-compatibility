@@ -27,6 +27,7 @@ pub struct Heap {
     identifiers: HashMap<String, usize>,
     /// Block and item registries and tags, loaded by the host.
     pub registries: crate::registry::Registries,
+    pub(crate) client_chat: std::collections::VecDeque<(String, bool)>,
     /// What mods asked of the host's desktop (open a link or a folder, copy
     /// text), taken by the host with `FabricBridge::take_host_requests`.
     pub host_requests: Vec<crate::bridge::HostRequest>,
@@ -194,6 +195,7 @@ impl Heap {
             properties: default_properties(),
             identifiers: HashMap::new(),
             registries: crate::registry::Registries::default(),
+            client_chat: Default::default(),
             host_requests: Vec::new(),
             inventory: Vec::new(),
             clipboard: String::new(),
