@@ -5,9 +5,6 @@
 use super::*;
 
 impl FabricBridge {
-    /// Read every loaded mod's mixin configs and the injectors their client
-    /// mixin classes declare. Only the menu-widget `@Inject` subset is applied;
-    /// everything else is recorded in [`MixinManifest::unsupported`].
     pub(super) fn load_mixin_manifest(&mut self) -> MixinManifest {
         let mut manifest = MixinManifest::default();
         let mods = self.mods.clone();
@@ -29,23 +26,108 @@ impl FabricBridge {
                     continue;
                 };
                 let config = String::from_utf8_lossy(&bytes);
-                for class_name in mixin::config_classes(&config) {
+                let Ok(json) = serde_json::from_str::<serde_json::Value>(&config) else {
+                    manifest.unsupported.push(format!(
+                        "{}: invalid mixin config {}",
+                        meta.id, entry.config
+                    ));
+                    continue;
+                };
+                let mut classes = mixin::config_classes(&config);
+                let plugin = if let Some(name) = json.get("plugin").and_then(|v| v.as_str()) {
+                    let name = name.replace('.', "/");
+                    let previous_budget = self.interp.step_budget;
+                    self.interp.step_budget = Some(ENTRYPOINT_BUDGET);
+                    let selection = self.select_plugin_mixins(&name, &json);
+                    self.interp.step_budget = previous_budget;
+                    match selection {
+                        Ok((receiver, selected)) => {
+                            classes.extend(selected);
+                            Some((name, receiver))
+                        }
+                        Err(error) => {
+                            let reason = format!("{}: plugin {name}: {error}", meta.id);
+                            log::warn!("{reason}");
+                            manifest.unsupported.push(reason);
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+                let mut seen = std::collections::BTreeSet::new();
+                for class_name in classes {
+                    if !seen.insert(class_name.clone()) {
+                        continue;
+                    }
                     if self.interp.loader.get(&class_name).is_none() {
                         if let Err(error) = self.interp.loader.get_or_load(&class_name) {
                             manifest.unsupported.push(format!("{class_name}: {error}"));
                             continue;
                         }
                     }
-                    let Some(class) = self.interp.loader.get(&class_name) else {
+                    let Some(class) = self.interp.loader.get(&class_name).cloned() else {
                         continue;
                     };
+                    let mut targets: std::collections::BTreeSet<_> = mixin::mixin_targets(&class)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .collect();
+                    if let Some((name, receiver)) = &plugin {
+                        let mut allowed = std::collections::BTreeSet::new();
+                        for target in &targets {
+                            let target_value = Value::Object(Some(
+                                self.interp.heap.alloc_string(target.replace('/', ".")),
+                            ));
+                            let mixin_value = Value::Object(Some(
+                                self.interp.heap.alloc_string(class_name.replace('/', ".")),
+                            ));
+                            let previous_budget = self.interp.step_budget;
+                            self.interp.step_budget = Some(ENTRYPOINT_BUDGET);
+                            let decision = self.call_mixin_plugin(
+                                name,
+                                "shouldApplyMixin",
+                                "(Ljava/lang/String;Ljava/lang/String;)Z",
+                                &[receiver.clone(), target_value, mixin_value],
+                            );
+                            self.interp.step_budget = previous_budget;
+                            match decision {
+                                Ok(Value::Int(value)) if value != 0 => {
+                                    allowed.insert(target.clone());
+                                }
+                                Ok(Value::Int(0)) => {}
+                                Ok(_) => manifest.unsupported.push(format!(
+                                    "{name}: shouldApplyMixin did not return boolean"
+                                )),
+                                Err(error) => manifest.unsupported.push(format!("{name}: {error}")),
+                            }
+                        }
+                        targets = allowed;
+                    }
+                    if targets.is_empty() {
+                        continue;
+                    }
                     manifest
-                        .accessors
-                        .extend(mixin::accessors_from_class(class));
-                    manifest
-                        .interface_methods
-                        .extend(mixin::interface_methods_from_class(class));
-                    for injector in mixin::injectors_from_class(class) {
+                        .selected_classes
+                        .entry(meta.id.clone())
+                        .or_default()
+                        .insert(class_name.clone());
+                    for mut accessor in mixin::accessors_from_class(&class) {
+                        accessor.targets.retain(|target| targets.contains(target));
+                        if let Some(target) = accessor.targets.first() {
+                            accessor.target_class = target.clone();
+                            manifest.accessors.push(accessor);
+                        }
+                    }
+                    manifest.interface_methods.extend(
+                        mixin::interface_methods_from_class(&class)
+                            .into_iter()
+                            .filter(|method| targets.contains(&method.target_class)),
+                    );
+                    for injector in mixin::injectors_from_class(&class)
+                        .into_iter()
+                        .filter(|injector| targets.contains(&injector.target_class))
+                    {
                         let described = format!(
                             "{}.{}{} -> {}.{}",
                             injector.mixin_class,
@@ -54,6 +136,7 @@ impl FabricBridge {
                             injector.target_class,
                             injector.target_method
                         );
+                        manifest.injectors.push(injector.clone());
                         if !injector.supported() {
                             manifest
                                 .unsupported
@@ -63,7 +146,6 @@ impl FabricBridge {
                         // Record the parsed injector either way, then check it
                         // against the classpath: only a verified one can run,
                         // and a failure says why instead of claiming success.
-                        manifest.injectors.push(injector.clone());
                         let mut load = |name: &str| {
                             self.interp.loader.get(name).cloned().or_else(|| {
                                 self.interp.loader.get_or_load(name).ok().flatten().cloned()
@@ -80,6 +162,88 @@ impl FabricBridge {
             }
         }
         manifest
+    }
+
+    fn call_mixin_plugin(
+        &mut self,
+        class: &str,
+        method: &str,
+        descriptor: &str,
+        args: &[Value],
+    ) -> Result<Value> {
+        if !self.interp.has_concrete_method(class, method, descriptor) {
+            return Err(hfc_core::Error::new(
+                "mixin plugin",
+                format!("{class}.{method}{descriptor} was not found"),
+            ));
+        }
+        let abandoned = self.interp.abandoned_entrypoints.len();
+        let result = self
+            .interp
+            .execute_method(class, method, descriptor, args)?;
+        if self.interp.abandoned_entrypoints.len() != abandoned {
+            return Err(hfc_core::Error::new(
+                "mixin plugin",
+                format!("{class}.{method} stopped before completion"),
+            ));
+        }
+        Ok(result)
+    }
+
+    fn select_plugin_mixins(
+        &mut self,
+        class: &str,
+        config: &serde_json::Value,
+    ) -> Result<(Value, Vec<String>)> {
+        let package = config
+            .get("package")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim_end_matches('.');
+        self.interp.ensure_initialized(class)?;
+        let receiver = Value::Object(Some(self.interp.alloc_uninitialized(class)));
+        self.call_mixin_plugin(class, "<init>", "()V", std::slice::from_ref(&receiver))?;
+        let package_value = Value::Object(Some(self.interp.heap.alloc_string(package.to_owned())));
+        self.call_mixin_plugin(
+            class,
+            "onLoad",
+            "(Ljava/lang/String;)V",
+            &[receiver.clone(), package_value],
+        )?;
+        let list = self.call_mixin_plugin(
+            class,
+            "getMixins",
+            "()Ljava/util/List;",
+            std::slice::from_ref(&receiver),
+        )?;
+        if list.is_null() {
+            return Ok((receiver, Vec::new()));
+        }
+        let items = match list.as_obj().and_then(|id| self.interp.heap.get(id)) {
+            Some(JavaObject::List(items)) => items.clone(),
+            _ => {
+                return Err(hfc_core::Error::new(
+                    "mixin plugin",
+                    format!("{class}.getMixins did not return a supported list"),
+                ));
+            }
+        };
+        let mut classes = Vec::new();
+        for item in items {
+            let name = item
+                .as_obj()
+                .and_then(|id| self.interp.heap.get_string(id))
+                .ok_or_else(|| {
+                    hfc_core::Error::new("mixin plugin", "getMixins returned a non-string value")
+                })?;
+            let full = if package.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{package}.{name}")
+            };
+            classes.push(full.replace('.', "/"));
+        }
+        Ok((receiver, classes))
     }
 
     /// Whether any applied injector targets this host menu.

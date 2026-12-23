@@ -154,6 +154,7 @@ pub fn interface_methods_from_class(class: &Class) -> Vec<MixinInterfaceMethod> 
 /// Every injector (applied or unsupported) found in the loaded mods.
 #[derive(Debug, Clone, Default)]
 pub struct MixinManifest {
+    pub selected_classes: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     /// Parsed injectors. An entry here has not been checked against the
     /// classpath yet; [`MixinManifest::wired`] is the set that can run.
     pub injectors: Vec<MixinInjector>,
@@ -410,7 +411,7 @@ fn accessor_target_name(method: &str, prefixes: &[&str]) -> String {
     method.to_string()
 }
 
-fn mixin_targets(class: &Class) -> Option<Vec<String>> {
+pub(crate) fn mixin_targets(class: &Class) -> Option<Vec<String>> {
     let mixin = class
         .annotations
         .iter()

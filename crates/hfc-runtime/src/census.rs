@@ -493,69 +493,13 @@ fn events_of(entrypoints: &[EntrypointRecord], log: &CensusLog) -> Vec<EventReco
         .collect()
 }
 
-/// The mixin classes a jar's declared mixin configs list.
-fn mixin_classes(path: &Path) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    let Ok(file) = std::fs::File::open(path) else {
-        return out;
-    };
-    let Ok(mut zip) = zip::ZipArchive::new(file) else {
-        return out;
-    };
-    let Ok(mut metadata) = zip.by_name("fabric.mod.json") else {
-        return out;
-    };
-    let mut json = String::new();
-    if std::io::Read::read_to_string(&mut metadata, &mut json).is_err() {
-        return out;
-    }
-    drop(metadata);
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else {
-        return out;
-    };
-    let Some(mixins) = value.get("mixins").and_then(|mixins| mixins.as_array()) else {
-        return out;
-    };
-    for mixin in mixins {
-        let config = match mixin {
-            serde_json::Value::String(config) => config.clone(),
-            serde_json::Value::Object(object) => match object.get("config") {
-                Some(serde_json::Value::String(config)) => config.clone(),
-                _ => continue,
-            },
-            _ => continue,
-        };
-        let Ok(mut entry) = zip.by_name(&config) else {
-            continue;
-        };
-        let mut text = String::new();
-        if std::io::Read::read_to_string(&mut entry, &mut text).is_err() {
-            continue;
-        }
-        drop(entry);
-        let Ok(config) = serde_json::from_str::<serde_json::Value>(&text) else {
-            continue;
-        };
-        let Some(package) = config.get("package").and_then(|p| p.as_str()) else {
-            continue;
-        };
-        let package = package.replace('.', "/");
-        for list in ["mixins", "client", "server"] {
-            let Some(classes) = config.get(list).and_then(|c| c.as_array()) else {
-                continue;
-            };
-            for class in classes.iter().filter_map(|class| class.as_str()) {
-                out.insert(format!("{package}/{}", class.replace('.', "/")));
-            }
-        }
-    }
-    out
-}
-
-fn mixin_records(classes: &BTreeSet<String>, bridge: &mut FabricBridge) -> Vec<MixinRecord> {
+fn mixin_records(mod_id: &str, bridge: &mut FabricBridge) -> Vec<MixinRecord> {
     let manifest = bridge.census_mixins().clone();
-    let normalized: BTreeSet<String> = classes
-        .iter()
+    let normalized: BTreeSet<String> = manifest
+        .selected_classes
+        .get(mod_id)
+        .into_iter()
+        .flatten()
         .map(|class| class.replace('/', "."))
         .collect();
     let mut targets: BTreeSet<String> = BTreeSet::new();
@@ -593,7 +537,10 @@ fn mixin_records(classes: &BTreeSet<String>, bridge: &mut FabricBridge) -> Vec<M
                 let injectors: Vec<_> = manifest
                     .injectors
                     .iter()
-                    .filter(|injector| injector.target_class.replace('/', ".") == dotted)
+                    .filter(|injector| {
+                        normalized.contains(&injector.mixin_class.replace('/', "."))
+                            && injector.target_class.replace('/', ".") == dotted
+                    })
                     .collect();
                 // "applied" means the injector was checked against the
                 // classpath and the interpreter dispatches it; a parsed
@@ -604,19 +551,23 @@ fn mixin_records(classes: &BTreeSet<String>, bridge: &mut FabricBridge) -> Vec<M
                 let wired: Vec<_> = manifest
                     .wired
                     .iter()
-                    .filter(|injector| injector.declaring_class.replace('/', ".") == dotted)
+                    .filter(|injector| {
+                        normalized.contains(&injector.mixin_class.replace('/', "."))
+                            && injector.declaring_class.replace('/', ".") == dotted
+                    })
                     .collect();
                 // An `@Accessor`/`@Invoker` interface may name several targets,
                 // and the class it names is modified through any of them.
                 let accessor = manifest.accessors.iter().any(|accessor| {
-                    accessor
-                        .targets
-                        .iter()
-                        .any(|target| target.replace('/', ".") == dotted)
-                }) || manifest
-                    .interface_methods
-                    .iter()
-                    .any(|method| method.target_class.replace('/', ".") == dotted);
+                    normalized.contains(&accessor.interface.replace('/', "."))
+                        && accessor
+                            .targets
+                            .iter()
+                            .any(|target| target.replace('/', ".") == dotted)
+                }) || manifest.interface_methods.iter().any(|method| {
+                    normalized.contains(&method.mixin_class.replace('/', "."))
+                        && method.target_class.replace('/', ".") == dotted
+                });
                 if !wired.is_empty() {
                     // Every injector targeting this class runs => applied;
                     // some were recorded unsupported => partial. A target
@@ -757,7 +708,7 @@ pub fn run(options: &Options) -> Result<Written, String> {
                 version: candidate.metadata.version.clone(),
                 missing: missing_of(&entrypoints, &log),
                 events: events_of(&entrypoints, &log),
-                mixins: mixin_records(&mixin_classes(&candidate.path), &mut bridge),
+                mixins: mixin_records(&candidate.metadata.id, &mut bridge),
                 standins: standin_refs(&candidate.path),
                 counts: {
                     let (blocks, items, creative_tabs) = bridge.census_counts();
@@ -783,7 +734,7 @@ pub fn run(options: &Options) -> Result<Written, String> {
             events: event_records(&bridge),
             mixins: candidates
                 .iter()
-                .flat_map(|candidate| mixin_records(&mixin_classes(&candidate.path), &mut bridge))
+                .flat_map(|candidate| mixin_records(&candidate.metadata.id, &mut bridge))
                 .collect(),
             counts: Counts {
                 blocks,

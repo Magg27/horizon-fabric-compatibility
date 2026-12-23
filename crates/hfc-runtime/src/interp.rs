@@ -104,6 +104,7 @@ fn has_synthetic_statics(class_name: &str) -> bool {
             | "net/minecraft/stats/Stats"
             | "net/minecraft/core/registries/BuiltInRegistries"
             | "net/minecraft/core/particles/ParticleTypes"
+            | "org/spongepowered/asm/mixin/MixinEnvironment$CompatibilityLevel"
     )
 }
 
@@ -1121,7 +1122,7 @@ impl Interpreter {
 
     /// Whether `class_name` or one of its supertypes has a body for
     /// `method_name`/`descriptor`.
-    fn has_concrete_method(
+    pub(crate) fn has_concrete_method(
         &mut self,
         class_name: &str,
         method_name: &str,
@@ -1726,6 +1727,51 @@ impl Interpreter {
                     }
                 }
             }
+        }
+
+        if class_name == "org/spongepowered/asm/mixin/MixinEnvironment" {
+            if method_name == "getCompatibilityLevel" {
+                let id = self
+                    .heap
+                    .get_singleton("mixin.compatibility")
+                    .unwrap_or_else(|| self.mixin_level(8));
+                return Ok(Value::Object(Some(id)));
+            }
+            if method_name == "setCompatibilityLevel" {
+                let requested = args
+                    .first()
+                    .and_then(Value::as_obj)
+                    .and_then(|id| self.mixin_level_number(id));
+                if let Some(requested) = requested {
+                    let current = self
+                        .heap
+                        .get_singleton("mixin.compatibility")
+                        .and_then(|id| self.mixin_level_number(id))
+                        .unwrap_or(8);
+                    if requested > current {
+                        let id = self.mixin_level(requested);
+                        self.heap.set_singleton("mixin.compatibility", id);
+                    }
+                    return Ok(Value::NULL);
+                }
+            }
+        }
+        if class_name == "org/spongepowered/asm/mixin/MixinEnvironment$CompatibilityLevel"
+            && matches!(method_name, "isLessThan" | "isAtLeast")
+            && let (Some(left), Some(right)) = (
+                args.first()
+                    .and_then(Value::as_obj)
+                    .and_then(|id| self.mixin_level_number(id)),
+                args.get(1)
+                    .and_then(Value::as_obj)
+                    .and_then(|id| self.mixin_level_number(id)),
+            )
+        {
+            return Ok(Value::from_bool(if method_name == "isLessThan" {
+                left < right
+            } else {
+                left >= right
+            }));
         }
 
         if method_name == "getResourceAsStream"
@@ -5168,8 +5214,39 @@ impl Interpreter {
             || self.loader.static_refs_into(mark)
     }
 
-    /// Resolve static field value or create fallback singleton.
+    fn mixin_level_number(&self, id: usize) -> Option<i32> {
+        match self.heap.get(id) {
+            Some(JavaObject::Instance { class_name, fields })
+                if class_name
+                    == "org/spongepowered/asm/mixin/MixinEnvironment$CompatibilityLevel" =>
+            {
+                fields.get("level").map(Value::as_int)
+            }
+            _ => None,
+        }
+    }
+
+    fn mixin_level(&mut self, level: i32) -> usize {
+        let key = format!("mixin.compatibility.{level}");
+        if let Some(id) = self.heap.get_singleton(&key) {
+            return id;
+        }
+        let id = self.heap.alloc(JavaObject::Instance {
+            class_name: "org/spongepowered/asm/mixin/MixinEnvironment$CompatibilityLevel".into(),
+            fields: HashMap::from([("level".into(), Value::Int(level))]),
+        });
+        self.heap.set_singleton(&key, id);
+        id
+    }
+
     pub fn resolve_static_field(&mut self, class_name: &str, field_name: &str) -> Value {
+        if class_name == "org/spongepowered/asm/mixin/MixinEnvironment$CompatibilityLevel"
+            && let Some(level) = field_name
+                .strip_prefix("JAVA_")
+                .and_then(|n| n.parse::<i32>().ok())
+        {
+            return Value::Object(Some(self.mixin_level(level)));
+        }
         let owner = self
             .static_field_owner(class_name, field_name)
             .unwrap_or_else(|| class_name.to_string());

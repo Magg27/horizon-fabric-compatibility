@@ -702,3 +702,99 @@ fn a_real_mods_cancellable_inject_is_wired_against_the_real_classes() {
         );
     }
 }
+
+#[test]
+fn a_resource_driven_mixin_plugin_selects_and_filters_callbacks() {
+    let Some(java) = java() else {
+        eprintln!("skipped: no java on PATH or in JAVA_HOME");
+        return;
+    };
+    let Some(minecraft) = hfc_runtime::discovery::minecraft_dir() else {
+        eprintln!("skipped: no Minecraft installation");
+        return;
+    };
+    let Some(image) = jimage(&minecraft) else {
+        eprintln!("skipped: no JDK image under {}", minecraft.display());
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("hfc-inject-plugin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let selector = r#"
+package example.synth.mixin;
+import java.io.*;
+import java.util.*;
+
+public class Selector {
+    private String pkg;
+
+    public void onLoad(String pkg) {
+        this.pkg = pkg;
+    }
+
+    public List<String> getMixins() throws IOException {
+        List<String> selected = new ArrayList<>();
+        if (!"example.synth.mixin".equals(pkg)) throw new IllegalStateException();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                Selector.class.getResourceAsStream("/fixture-mixins.txt")))) {
+            String line;
+            while ((line = reader.readLine()) != null) selected.add(line);
+        }
+        return selected;
+    }
+
+    public boolean shouldApplyMixin(String target, String mixin) {
+        return "example.synth.InjectTarget".equals(target)
+            && !"example.synth.mixin.RejectedMixin".equals(mixin);
+    }
+}
+"#;
+    let rejected = MIXIN_SOURCE
+        .replace("InjectTargetMixin", "RejectedMixin")
+        .replace("setReturnValue(9)", "setReturnValue(99)");
+    let sources: Vec<(&str, &str)> = ANNOTATION_SOURCES
+        .iter()
+        .copied()
+        .chain([
+            ("example/synth/InjectTarget.java", TARGET_SOURCE),
+            ("example/synth/mixin/InjectTargetMixin.java", MIXIN_SOURCE),
+            ("example/synth/mixin/RejectedMixin.java", rejected.as_str()),
+            ("example/synth/mixin/Selector.java", selector),
+        ])
+        .collect();
+    compile(&java, &sources, &dir, None).unwrap();
+    let jar_path = dir.join("plugin-mod.jar");
+    jar(
+        &dir.join("classes"),
+        &jar_path,
+        &[
+            ("fabric.mod.json", r#"{"schemaVersion":1,"id":"plugin_probe","version":"1.0.0","environment":"*","mixins":["fixture.mixins.json"]}"#.to_string()),
+            ("fixture.mixins.json", r#"{"required":true,"package":"example.synth.mixin","plugin":"example.synth.mixin.Selector","mixins":["RejectedMixin"]}"#.to_string()),
+            ("fixture-mixins.txt", "InjectTargetMixin\nInjectTargetMixin\n".to_string()),
+        ],
+    ).unwrap();
+    let mut bridge = FabricBridge::new();
+    bridge.add_jimage(&image).unwrap();
+    bridge.load_mod_jar(&jar_path).unwrap();
+    bridge.init().unwrap();
+    let manifest = bridge.census_mixins();
+    assert!(
+        manifest.unsupported.is_empty(),
+        "{:?}",
+        manifest.unsupported
+    );
+    assert_eq!(
+        manifest.selected_classes["plugin_probe"]
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        ["example/synth/mixin/InjectTargetMixin"]
+    );
+    assert_eq!(manifest.wired.len(), 3);
+    let result = bridge
+        .interp
+        .execute_method(TARGET_CLASS, "value", "()I", &[])
+        .unwrap();
+    assert_eq!(result.as_int(), 9);
+    assert_eq!(static_int(&bridge, TARGET_CLASS, WITNESS), Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}

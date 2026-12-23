@@ -235,8 +235,17 @@ and absent entries return null. This covers JAR and nested JAR entries; it
 does not model custom class loaders or JDK module resources. The JVM
 differential case `Resources` checks the class file's first four bytes
 through both lookups, and loader tests check binary reads, EOF and size
-limits. Dynamic Mixin configuration plugins still need their lifecycle
-callbacks and resource-backed readers wired; no HUD compatibility is implied.
+limits. Dynamic Mixin configuration plugins can now run their constructor,
+`onLoad`, `getMixins` and `shouldApplyMixin` through the interpreter. The
+returned list is combined with static declarations and deduplicated, and
+targets rejected by the plugin are not wired. The census includes the
+selected mixins. Resource-backed selection is tested by compiling a fixture
+plugin and executing its selected callback. The compatibility-level stand-in
+supports basic comparisons and raising the level; this is not full Mixin
+environment emulation. Refmaps, `acceptTargets`, ASM transformation callbacks
+and arbitrary list implementations are not supported by this selection path.
+Wiring a callback does not imply that Horizon calls the target or that the
+mod's HUD works.
 
 Reflection that constructs objects (`Class.getConstructor`/`getDeclaredConstructor` and
 `Constructor.newInstance`) runs the class's real constructor. That is how JamLib's
