@@ -114,6 +114,24 @@ pub fn image(root: &Path) -> Option<PathBuf> {
     image_for_java(root, JAVA_MAJOR)
 }
 
+fn image_java_major(path: &Path) -> Option<u32> {
+    let home = path.parent()?.parent()?;
+    if let Ok(release) = std::fs::read_to_string(home.join("release"))
+        && let Some(major) = release.lines().find_map(|line| line.strip_prefix("JAVA_VERSION="))
+            .and_then(|version| version.trim_matches('"').split(['.', '-', '+']).next())
+            .and_then(|version| version.parse::<u32>().ok())
+    {
+        return Some(major);
+    }
+    let image = crate::jimage::JImage::open(path).ok()?;
+    let object = image.class_bytes("java/lang/Object").ok()?;
+    if object.get(..4)? != [0xca, 0xfe, 0xba, 0xbe] {
+        return None;
+    }
+    let class_major = u16::from_be_bytes(object.get(6..8)?.try_into().ok()?);
+    u32::from(class_major).checked_sub(44)
+}
+
 pub fn image_for_java(root: &Path, major: u32) -> Option<PathBuf> {
     let mut stack = vec![root.join("runtime")];
     let mut images = Vec::new();
@@ -126,11 +144,7 @@ pub fn image_for_java(root: &Path, major: u32) -> Option<PathBuf> {
             if path.is_dir() {
                 stack.push(path);
             } else if path.file_name().is_some_and(|name| name == "modules")
-                && let Some(home) = path.parent().and_then(Path::parent)
-                && let Ok(release) = std::fs::read_to_string(home.join("release"))
-                && release.lines().find_map(|line| line.strip_prefix("JAVA_VERSION="))
-                    .and_then(|version| version.trim_matches('"').split(['.', '-', '+']).next())
-                    .and_then(|version| version.parse::<u32>().ok()) == Some(major)
+                && image_java_major(&path) == Some(major)
             {
                 images.push(path);
             }
@@ -176,6 +190,26 @@ pub fn bridge_with_vanilla() -> Option<crate::bridge::FabricBridge> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn module_only_runtime_detects_java_major_from_real_class() {
+        let Some(source) = minecraft_dir().and_then(|root| image_for_java(&root, JAVA_MAJOR)) else {
+            eprintln!("Skipping module-only runtime test: no Java {JAVA_MAJOR} image installed");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("hfc-module-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("runtime").join(format!("jdk-{JAVA_MAJOR}"));
+        let image = home.join("lib/modules");
+        std::fs::create_dir_all(image.parent().unwrap()).unwrap();
+        if std::fs::hard_link(&source, &image).is_err() {
+            std::fs::copy(&source, &image).unwrap();
+        }
+        assert!(!home.join("release").exists());
+        assert_eq!(image_for_java(&root, JAVA_MAJOR), Some(image));
+        assert_eq!(image_for_java(&root, JAVA_MAJOR + 1), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn selects_only_requested_client_libraries_and_java_major() {
