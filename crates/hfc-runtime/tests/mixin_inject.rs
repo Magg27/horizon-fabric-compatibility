@@ -839,17 +839,38 @@ public class CommandMixin {
         .copied()
         .chain([
             ("example/command/CommandMixin.java", mixin),
+            ("example/command/ClickMixin.java", r#"
+package example.command;
+import net.minecraft.network.chat.ClickEvent;
+import net.minecraft.network.chat.Style;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+@Mixin(targets = "net.minecraft.client.gui.screens.ChatScreen")
+public class ClickMixin {
+    private static final ClickEvent LINK = new ClickEvent.RunCommand("/local_probe");
+    @Inject(method = "handleComponentClicked", at = @At("HEAD"), cancellable = true)
+    private void click(Style style, boolean insert, CallbackInfoReturnable<Boolean> cir) {
+        if (!insert && LINK.equals(style.getClickEvent())) {
+            Witness.ran++;
+            cir.setReturnValue(true);
+        }
+    }
+}
+"#),
             (
                 "example/command/Witness.java",
                 "package example.command; public class Witness { public static int ran = 0; }",
             ),
         ])
         .collect();
-    compile(&java, &sources, &dir, None).unwrap();
+    compile(&java, &sources, &dir, Some(&client)).unwrap();
     let jar_path = dir.join("command.jar");
     jar(&dir.join("classes"), &jar_path, &[
         ("fabric.mod.json", r#"{"schemaVersion":1,"id":"command_probe","version":"1.0.0","mixins":["command.mixins.json"]}"#.into()),
-        ("command.mixins.json", r#"{"package":"example.command","mixins":["CommandMixin"]}"#.into()),
+        ("command.mixins.json", r#"{"package":"example.command","mixins":["CommandMixin","ClickMixin"]}"#.into()),
     ]).unwrap();
     let mut bridge = FabricBridge::new();
     bridge.add_jar(&client).unwrap();
@@ -864,7 +885,7 @@ public class CommandMixin {
     bridge.init().unwrap();
     assert_eq!(
         bridge.census_mixins().wired.len(),
-        1,
+        2,
         "{:?}",
         bridge.census_mixins().unsupported
     );
@@ -880,6 +901,14 @@ public class CommandMixin {
         static_int(&bridge, "example/command/Witness", "ran"),
         Some(1)
     );
+    for (command, insert, expected) in [
+        ("/different", false, hfc_runtime::bridge::Flow::Continue),
+        ("/local_probe", true, hfc_runtime::bridge::Flow::Continue),
+        ("/local_probe", false, hfc_runtime::bridge::Flow::Cancel),
+    ] {
+        assert_eq!(bridge.intercept_run_command_click(command, insert).unwrap(), expected);
+    }
+    assert_eq!(static_int(&bridge, "example/command/Witness", "ran"), Some(2));
     assert!(bridge.intercept_client_command("broken_probe").is_err());
     assert_eq!(
         bridge.intercept_client_command("say hello").unwrap(),

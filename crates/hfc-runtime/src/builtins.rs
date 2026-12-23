@@ -7562,6 +7562,25 @@ fn dispatch_builtin_inner(
         return BuiltinResult::Handled(Value::Int(-1));
     }
 
+    if method_name == "equals"
+        && descriptor == "(Ljava/lang/Object;)Z"
+        && let [left, right] = args
+        && let Some(JavaObject::Instance { class_name: kind, fields }) =
+            left.as_obj().and_then(|id| heap.get(id))
+        && matches!(kind.as_str(),
+            "net/minecraft/network/chat/ClickEvent$RunCommand"
+            | "net/minecraft/network/chat/ClickEvent$SuggestCommand")
+    {
+        let equal = match right.as_obj().and_then(|id| heap.get(id)) {
+            Some(JavaObject::Instance { class_name: other, fields: values }) if other == kind => {
+                fields.get("command").zip(values.get("command"))
+                    .is_some_and(|(a, b)| java_equals(heap, a, b))
+            }
+            _ => false,
+        };
+        return BuiltinResult::Handled(Value::from_bool(equal));
+    }
+
     const CHAT: &str = "net/minecraft/client/multiplayer/chat/ChatListener";
     if class_name == "net/minecraft/client/gui/Gui"
         && method_name == "chatListener"

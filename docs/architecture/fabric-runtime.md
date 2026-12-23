@@ -1240,3 +1240,14 @@ zero-based primary-button checks. An unhandled SDL left press gets one retry
 as button zero on the same screen. If accepted, the drag and release use zero.
 A handled press or interpreter error never triggers a retry. This stays opt-in
 because a handler can perform an action even when it returns false.
+
+### Chat command clicks
+
+For run-command links, Horizon dispatches cancellable HEAD injections on
+`ChatScreen.handleComponentClicked(Style, boolean)` before its own handling.
+The screen receiver is synthetic. The style carries the run-command event,
+without the original presentation fields. Cancellation suppresses the host
+action. Unhandled links retain normal confirmation and server routing.
+Direct command feedback is drained after the callback, while deferred messages
+remain on the client tick. Set `HFC_TRACE_COMMANDS=1` to log elapsed callback
+time, cancellation and the number of queued messages without command text.

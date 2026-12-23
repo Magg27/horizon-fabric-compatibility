@@ -42,3 +42,40 @@ impl FabricBridge {
         })
     }
 }
+
+impl FabricBridge {
+    pub fn intercept_run_command_click(&mut self, command: &str, insert: bool) -> Result<Flow> {
+        const CHAT: &str = "net/minecraft/client/gui/screens/ChatScreen";
+        const METHOD: &str = "handleComponentClicked";
+        const DESC: &str = "(Lnet/minecraft/network/chat/Style;Z)Z";
+        if !self.interp.has_host_head(CHAT, METHOD, DESC) {
+            return Ok(Flow::Continue);
+        }
+        let screen = self.interp.alloc_uninitialized(CHAT);
+        let command = self.interp.heap.alloc_string(command);
+        let click = self.interp.heap.alloc(JavaObject::Instance {
+            class_name: "net/minecraft/network/chat/ClickEvent$RunCommand".into(),
+            fields: [("command".into(), Value::Object(Some(command)))].into(),
+        });
+        let style = self.interp.heap.alloc(JavaObject::Instance {
+            class_name: "net/minecraft/network/chat/Style".into(),
+            fields: [("clickEvent".into(), Value::Object(Some(click)))].into(),
+        });
+        let result = self.interp.dispatch_host_head(
+            CHAT,
+            METHOD,
+            DESC,
+            &[
+                Value::Object(Some(screen)),
+                Value::Object(Some(style)),
+                Value::from_bool(insert),
+            ],
+            ENTRYPOINT_BUDGET,
+        )?;
+        Ok(if result.is_some() {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        })
+    }
+}
