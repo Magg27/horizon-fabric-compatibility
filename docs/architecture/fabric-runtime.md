@@ -228,6 +228,16 @@ target that does not exist, or whose static-ness differs from the accessor's, is
 call fails with: Mixin rejects both at load time (`InvalidAccessorException`), and answering a
 default would let a mod run on a value the real game never produces.
 
+The shared JAR classpath now supplies binary resources to
+`Class.getResourceAsStream` (absolute and package-relative names) and
+`ClassLoader.getResourceAsStream`. Reads return a fresh, bounded byte stream
+and absent entries return null. This covers JAR and nested JAR entries; it
+does not model custom class loaders or JDK module resources. The JVM
+differential case `Resources` checks the class file's first four bytes
+through both lookups, and loader tests check binary reads, EOF and size
+limits. Dynamic Mixin configuration plugins still need their lifecycle
+callbacks and resource-backed readers wired; no HUD compatibility is implied.
+
 Reflection that constructs objects (`Class.getConstructor`/`getDeclaredConstructor` and
 `Constructor.newInstance`) runs the class's real constructor. That is how JamLib's
 `ConfigManager` builds a mod's config class, so Right Click Harvest's `Config` and its enums come

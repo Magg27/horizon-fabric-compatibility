@@ -328,6 +328,24 @@ impl ClassLoader {
         Ok(())
     }
 
+    /// Read the first matching resource from the shared JAR classpath.
+    /// Resource names are ZIP entry names, never host filesystem paths.
+    pub fn classpath_resource(&mut self, path: &str) -> Result<Option<Vec<u8>>> {
+        let limit = self.limits.max_metadata_bytes;
+        for jar in &mut self.jars {
+            if let Ok(file) = jar.archive.by_name(path) {
+                return read_limited(file, limit, format!("{}:{path}", jar.path.display()))
+                    .map(Some);
+            }
+        }
+        for nested in &mut self.nested_archives {
+            if let Ok(file) = nested.archive.by_name(path) {
+                return read_limited(file, limit, format!("{}:{path}", nested.name)).map(Some);
+            }
+        }
+        Ok(None)
+    }
+
     /// The text of every `path` entry in the registered jars and their nested
     /// jars, in registration order (a `META-INF/services/...` file, for one).
     pub fn text_resources(&mut self, path: &str) -> Vec<String> {

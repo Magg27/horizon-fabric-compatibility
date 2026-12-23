@@ -1728,6 +1728,43 @@ impl Interpreter {
             }
         }
 
+        if method_name == "getResourceAsStream"
+            && descriptor == "(Ljava/lang/String;)Ljava/io/InputStream;"
+            && matches!(class_name, "java/lang/Class" | "java/lang/ClassLoader")
+            && let Some(name) = args
+                .get(1)
+                .and_then(Value::as_obj)
+                .and_then(|id| self.heap.get_string(id))
+        {
+            let path = if class_name == "java/lang/Class" {
+                if let Some(absolute) = name.strip_prefix('/') {
+                    absolute.to_owned()
+                } else {
+                    let package = args.first().and_then(Value::as_obj).and_then(|id| {
+                        match self.heap.get(id) {
+                            Some(JavaObject::Class(class)) => {
+                                class.rsplit_once('/').map(|(p, _)| p)
+                            }
+                            _ => None,
+                        }
+                    });
+                    match package {
+                        Some(package) => format!("{package}/{name}"),
+                        None => name.to_owned(),
+                    }
+                }
+            } else {
+                name.to_owned()
+            };
+            return Ok(match self.loader.classpath_resource(&path)? {
+                Some(data) => Value::Object(Some(
+                    self.heap
+                        .alloc_native(crate::minecraft::ByteStream { data, pos: 0 }),
+                )),
+                None => Value::NULL,
+            });
+        }
+
         if let Some(value) = self.reflect_call(class_name, method_name, args) {
             return Ok(value);
         }

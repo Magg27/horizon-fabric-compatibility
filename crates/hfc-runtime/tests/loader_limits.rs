@@ -488,3 +488,75 @@ fn missing_classes_report_not_found() {
     assert!(message(&error).contains("class not found"), "{error}");
     let _: &Path = &jar;
 }
+
+#[test]
+fn class_resource_streams_read_real_jar_bytes_and_resolve_relative_names() {
+    use hfc_runtime::{interp::Interpreter, value::Value};
+
+    let scratch = Scratch::new("class-resources");
+    let bytes = vec![0x41, 0xff, 0x0a];
+    let jar = write_jar(
+        &scratch,
+        "resources.jar",
+        &build_zip(&[Entry {
+            name: "example/config.bin",
+            payload: bytes.clone(),
+            declared: bytes.len() as u32,
+            stored: true,
+        }]),
+    );
+    let mut interp = Interpreter::new();
+    interp.loader.add_jar(&jar).unwrap();
+    let class = Value::Object(Some(interp.heap.alloc_class("example/Plugin")));
+    for name in ["config.bin", "/example/config.bin"] {
+        let name = Value::Object(Some(interp.heap.alloc_string(name.to_owned())));
+        let stream = interp
+            .execute_method(
+                "java/lang/Class",
+                "getResourceAsStream",
+                "(Ljava/lang/String;)Ljava/io/InputStream;",
+                &[class.clone(), name],
+            )
+            .unwrap();
+        assert!(!stream.is_null());
+        for expected in [65, 255, 10, -1] {
+            let actual = interp
+                .execute_method("java/io/InputStream", "read", "()I", &[stream.clone()])
+                .unwrap();
+            assert_eq!(actual, Value::Int(expected));
+        }
+    }
+    let missing = Value::Object(Some(interp.heap.alloc_string("missing.bin")));
+    assert!(
+        interp
+            .execute_method(
+                "java/lang/Class",
+                "getResourceAsStream",
+                "(Ljava/lang/String;)Ljava/io/InputStream;",
+                &[class, missing],
+            )
+            .unwrap()
+            .is_null()
+    );
+}
+
+#[test]
+fn classpath_resource_rejects_oversized_entries_without_truncation() {
+    let scratch = Scratch::new("binary-resource-limit");
+    let bytes = vec![42; 64 * 1024];
+    let jar = write_jar(
+        &scratch,
+        "oversized.jar",
+        &build_zip(&[Entry {
+            name: "data.bin",
+            declared: bytes.len() as u32,
+            payload: bytes,
+            stored: false,
+        }]),
+    );
+    let mut loader = ClassLoader::with_limits(small_limits());
+    loader.add_jar(&jar).unwrap();
+    let err = loader.classpath_resource("data.bin").unwrap_err();
+    assert!(message(&err).contains("entry expands past"));
+    assert!(loader.classpath_resource("absent.bin").unwrap().is_none());
+}
