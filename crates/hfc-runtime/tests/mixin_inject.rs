@@ -921,7 +921,19 @@ public class Probe {
         if (!client.isSameThread()) return -1;
         client.execute(() -> witness = 1);
         var chat = client.gui.chatListener();
-        chat.handleSystemMessage(net.minecraft.network.chat.Component.literal("one").append(" two"), false);
+        var root = net.minecraft.network.chat.Component.literal("one");
+        var link = net.minecraft.network.chat.Component.literal(" two")
+            .withStyle(net.minecraft.ChatFormatting.RED, net.minecraft.ChatFormatting.BOLD)
+            .withStyle(s -> s.withClickEvent(new net.minecraft.network.chat.ClickEvent.RunCommand("/example"))
+                .withUnderlined(true)
+                .withHoverEvent(new net.minecraft.network.chat.HoverEvent.ShowText(
+                    net.minecraft.network.chat.Component.literal("Open"))));
+        root.append(link);
+        var profile = net.minecraft.world.item.component.ResolvableProfile.createUnresolved("Example");
+        root.append(net.minecraft.network.chat.Component.object(
+            new net.minecraft.network.chat.contents.objects.PlayerSprite(profile, true)));
+        chat.handleSystemMessage(root, false);
+        root.append("later");
         chat.handleSystemMessage(net.minecraft.network.chat.Component.literal("three"), true);
         client.schedule(() -> witness = witness * 10 + 2);
         client.schedule(() -> witness = witness * 10 + 3);
@@ -982,7 +994,14 @@ public class Probe {
     assert_eq!(static_int(&bridge, class, "witness"), Some(123));
     assert_eq!(
         Vec::from(bridge.take_client_chat()),
-        vec![("one two".to_string(), false), ("three".to_string(), true)]
+        vec![
+            (serde_json::json!({"text":"one","extra":[{
+                "text":" two","color":"#ff5555","bold":true,"underlined":true,
+                "click_event":{"action":"run_command","command":"/example"},
+                "hover_event":{"action":"show_text","value":{"text":"Open"}}
+            },{"object":"player","player":{"name":"Example"},"hat":true}]}), false),
+            (serde_json::json!({"text":"three"}), true)
+        ]
     );
     assert!(bridge.take_client_chat().is_empty());
     assert_eq!(

@@ -253,9 +253,12 @@ native command path. A cancelled callback prevents forwarding; an uncancelled
 callback leaves the ordinary command path intact. Callback failures are logged
 and block forwarding rather than sending a potentially local command to the
 server. The hook uses a synthetic listener receiver and a bounded instruction
-budget. Calls through `Gui.chatListener().handleSystemMessage` queue plain text
+budget. Calls through `Gui.chatListener().handleSystemMessage` queue component snapshots
 for the host chat or overlay until the next client tick. The queue retains the
-latest 256 messages. Formatting and interactive spans are lost. The bridge does
+latest 256 messages. The renderer receives nested text, RGB colours, style flags,
+named player sprites, command links and text hovers through the host component
+decoder. Each snapshot is limited to 64 levels and 4096 nodes. Other events
+and arbitrary inline objects are unsupported. The bridge does
 not supply the server dispatcher or run `handleCommands` callbacks. Command registration,
 suggestions and full client state remain unsupported by this path. The
 real-classpath test checks a synthetic mod's callback against the actual
@@ -1229,3 +1232,11 @@ of the 13 s).
 What a hit cannot skip is `MdmMod.onInitialize` (~46M instructions, release ~5.1 s): it builds the
 `Block` objects the later stages run. That is the warm start's remaining gap to a game without
 the mod (8.9 s against 2.6 s). It is logged when an `onInitialize` uses over 1M instructions.
+
+### Legacy mouse input
+
+Set `HFC_LEGACY_MOUSE_FALLBACK=1` for screens mixing SDL widgets with
+zero-based primary-button checks. An unhandled SDL left press gets one retry
+as button zero on the same screen. If accepted, the drag and release use zero.
+A handled press or interpreter error never triggers a retry. This stays opt-in
+because a handler can perform an action even when it returns false.

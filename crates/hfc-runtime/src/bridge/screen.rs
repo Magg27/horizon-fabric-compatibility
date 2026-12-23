@@ -311,7 +311,9 @@ impl FabricBridge {
         let Some(screen) = self.current_screen() else {
             return;
         };
-        if let Some(button) = self.drag_button {
+        if let Some((_, button, owner)) = self.drag_button
+            && screen.as_obj() == Some(owner)
+        {
             // `MouseHandler.onMove` with an active button dispatches
             // `mouseDragged`, not `mouseMoved`: a scrollbar thumb or slider
             // only follows the pointer through the drag, while the wheel
@@ -334,10 +336,50 @@ impl FabricBridge {
     }
 
     pub fn mouse_button(&mut self, x: f64, y: f64, button: i32, pressed: bool) -> bool {
-        let Some(screen) = self.current_screen() else {
+        let held = self
+            .drag_button
+            .filter(|(physical, _, _)| *physical == button);
+        if !pressed && held.is_some() {
+            self.drag_button = None;
+        }
+        let Some(screen) = self.current_screen().and_then(|s| s.as_obj()) else {
             return false;
         };
         self.last_mouse = (x, y);
+        if !pressed {
+            let mapped = match held {
+                Some((_, mapped, owner)) if owner == screen => mapped,
+                Some(_) => return false,
+                None => button,
+            };
+            return self
+                .dispatch_mouse_button(screen, x, y, mapped, false)
+                .unwrap_or(false);
+        }
+        let mut mapped = button;
+        let mut handled = self.dispatch_mouse_button(screen, x, y, button, true);
+        if handled == Some(false)
+            && button == 1
+            && std::env::var("HFC_LEGACY_MOUSE_FALLBACK").as_deref() == Ok("1")
+            && self.current_screen().and_then(|s| s.as_obj()) == Some(screen)
+            && self.dispatch_mouse_button(screen, x, y, 0, true) == Some(true)
+        {
+            mapped = 0;
+            handled = Some(true);
+        }
+        self.drag_button = Some((button, mapped, screen));
+        handled.unwrap_or(false)
+    }
+
+    fn dispatch_mouse_button(
+        &mut self,
+        screen: usize,
+        x: f64,
+        y: f64,
+        button: i32,
+        pressed: bool,
+    ) -> Option<bool> {
+        let screen = Value::Object(Some(screen));
         let event = self.mouse_event(x, y, button);
         let (method, descriptor, mut args) = if pressed {
             (
@@ -353,22 +395,15 @@ impl FabricBridge {
             )
         };
         args.truncate(if pressed { 3 } else { 2 });
-        let handled = self
-            .interp
+        self.interp
             .execute_method(
                 "net/minecraft/client/gui/screens/Screen",
                 method,
                 descriptor,
                 &args,
             )
+            .ok()
             .map(|v| v.as_bool())
-            .unwrap_or(false);
-        if pressed {
-            self.drag_button = Some(button);
-        } else if self.drag_button == Some(button) {
-            self.drag_button = None;
-        }
-        handled
     }
 
     pub fn mouse_scrolled(&mut self, x: f64, y: f64, dx: f64, dy: f64) -> bool {

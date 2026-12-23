@@ -338,6 +338,14 @@ fn lists_equal(heap: &Heap, a: &[Value], b: &[Value]) -> bool {
 }
 
 pub(crate) fn text_of_value(heap: &Heap, val: &Value) -> String {
+    text_inner(heap, val, 0, &mut 16384)
+}
+
+fn text_inner(heap: &Heap, val: &Value, depth: usize, left: &mut usize) -> String {
+    if depth >= 128 || *left == 0 {
+        return String::new();
+    }
+    *left -= 1;
     if let Some(id) = val.as_obj() {
         if let Some(s) = heap.get_string(id) {
             return s.to_string();
@@ -346,7 +354,7 @@ pub(crate) fn text_of_value(heap: &Heap, val: &Value) -> String {
             if class_name == "net/minecraft/util/FormattedCharSequence" {
                 return fields
                     .get("text")
-                    .map(|inner| text_of_value(heap, inner))
+                    .map(|inner| text_inner(heap, inner, depth + 1, left))
                     .unwrap_or_default();
             }
             if class_name == "java/lang/Boolean" {
@@ -365,18 +373,18 @@ pub(crate) fn text_of_value(heap: &Heap, val: &Value) -> String {
             for key in ["text", "value", "string", "contents"] {
                 if let Some(inner) = fields.get(key) {
                     if !inner.is_null() {
-                        out.push_str(&text_of_value(heap, inner));
+                        out.push_str(&text_inner(heap, inner, depth + 1, left));
                         break;
                     }
                 }
             }
             if let Some(sibs_id) = fields.get("siblings").and_then(|v| v.as_obj()) {
                 if let Some(JavaObject::List(parts)) = heap.get(sibs_id) {
-                    // `parts` borrows the heap, so collect the sibling texts
-                    // through a copy of the list.
-                    let parts = parts.clone();
-                    for part in &parts {
-                        out.push_str(&text_of_value(heap, part));
+                    for part in parts {
+                        if *left == 0 {
+                            break;
+                        }
+                        out.push_str(&text_inner(heap, part, depth + 1, left));
                     }
                 }
             }
@@ -397,7 +405,7 @@ pub(crate) fn text_of_value(heap: &Heap, val: &Value) -> String {
             if interface_class == "net/minecraft/util/FormattedCharSequence" {
                 return captured
                     .iter()
-                    .map(|value| text_of_value(heap, value))
+                    .map(|value| text_inner(heap, value, depth + 1, left))
                     .collect();
             }
         }
@@ -7575,7 +7583,7 @@ fn dispatch_builtin_inner(
         && let [receiver, message, overlay] = args
         && receiver.as_obj().is_some_and(|id| heap.get_singleton(CHAT) == Some(id))
     {
-        let text = text_of_value(heap, message);
+        let text = crate::chat_component::encode(heap, message);
         if heap.client_chat.len() >= 256 {
             heap.client_chat.pop_front();
         }
@@ -9770,64 +9778,29 @@ fn dispatch_builtin_inner(
             });
             return BuiltinResult::Handled(Value::Object(Some(id)));
         } else if method_name == "append" && args.len() >= 2 {
-            let this_id = args[0].as_obj();
-            let other = args[1].clone();
-            if let Some(this_id) = this_id {
-                let other_text = if let Some(oid) = other.as_obj() {
-                    // `text_of_value` reads a component's own text AND its
-                    // siblings, which is what Java's `getString()` answers.
-                    // Reading only the `text` field dropped every appended
-                    // component whose content lived in `siblings`, so a title
-                    // rebuilt as `root.append(padding).append(word)` came out
-                    // empty.
-                    if heap.get_string(oid).is_some() {
-                        heap.get_string(oid).map(str::to_string)
-                    } else if matches!(heap.get(oid), Some(JavaObject::Instance { .. })) {
-                        Some(text_of_value(heap, &other))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                if let Some(txt) = other_text {
-                    let cur_str =
-                        if let Some(JavaObject::Instance { fields, .. }) = heap.get(this_id) {
-                            fields
-                                .get("text")
-                                .and_then(|v| v.as_obj())
-                                .and_then(|sid| heap.get_string(sid))
-                                .unwrap_or("")
-                                .to_string()
-                        } else {
-                            String::new()
-                        };
-                    let combined = format!("{cur_str}{txt}");
-                    let new_str_id = heap.alloc_string(combined);
-                    if let Some(JavaObject::Instance { fields, .. }) = heap.get_mut(this_id) {
-                        fields.insert("text".into(), Value::Object(Some(new_str_id)));
-                    }
-                }
+            if let Some(id) = args[0].as_obj()
+                && let Some(JavaObject::Instance { fields, .. }) = heap.get(id)
+                && let Some(list) = fields.get("siblings").and_then(Value::as_obj)
+                && let Some(JavaObject::List(children)) = heap.get_mut(list)
+                && args[1].as_obj() != Some(id)
+            {
+                children.push(args[1].clone());
             }
             return BuiltinResult::Handled(args[0].clone());
-        } else if (method_name == "withStyle" || method_name == "setStyle") && !args.is_empty() {
-            if args.len() >= 2 {
-                if let Some(style_id) = args[1].as_obj() {
-                    let extracted_color =
-                        if let Some(JavaObject::Instance { fields, .. }) = heap.get(style_id) {
-                            fields.get("color").map(|v| v.as_int())
-                        } else {
-                            None
-                        };
-                    if let Some(c) = extracted_color {
-                        if let Some(this_id) = args[0].as_obj() {
-                            if let Some(JavaObject::Instance { fields, .. }) = heap.get_mut(this_id)
-                            {
-                                fields.insert("color".into(), Value::Int(c));
-                            }
-                        }
-                    }
-                }
+        } else if method_name == "getStyle" && !args.is_empty() {
+            if let Some(JavaObject::Instance { fields, .. }) = args[0].as_obj().and_then(|id| heap.get(id))
+                && let Some(style) = fields.get("style").filter(|v| !v.is_null())
+            {
+                return BuiltinResult::Handled(style.clone());
+            }
+            let style = heap.alloc(JavaObject::Instance {
+                class_name: "net/minecraft/network/chat/Style".into(),
+                fields: HashMap::new(),
+            });
+            return BuiltinResult::Handled(Value::Object(Some(style)));
+        } else if method_name == "setStyle" && args.len() == 2 {
+            if let Some(JavaObject::Instance { fields, .. }) = args[0].as_obj().and_then(|id| heap.get_mut(id)) {
+                fields.insert("style".into(), args[1].clone());
             }
             return BuiltinResult::Handled(args[0].clone());
         } else if method_name == "getString" && !args.is_empty() {
@@ -9856,7 +9829,15 @@ fn dispatch_builtin_inner(
             // it, which took the host's own title with it.
             if let Some(id) = args[0].as_obj() {
                 if let Some(JavaObject::Instance { class_name, fields }) = heap.get(id) {
-                    let (class_name, fields) = (class_name.clone(), fields.clone());
+                    let (class_name, mut fields) = (class_name.clone(), fields.clone());
+                    let children = match fields.get("siblings").and_then(Value::as_obj).and_then(|id| heap.get(id)) {
+                        Some(JavaObject::List(items)) if method_name == "copy" => items.clone(),
+                        _ => Vec::new(),
+                    };
+                    fields.insert("siblings".into(), Value::Object(Some(heap.alloc_list(children))));
+                    if method_name == "plainCopy" {
+                        fields.remove("style");
+                    }
                     let copy = heap.alloc(JavaObject::Instance { class_name, fields });
                     return BuiltinResult::Handled(Value::Object(Some(copy)));
                 }

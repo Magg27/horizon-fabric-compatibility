@@ -275,7 +275,7 @@ pub struct FabricBridge {
     /// The button held since a press on the screen (26.3's `MouseHandler`
     /// `activeButton`), which turns mouse movement into `mouseDragged` so a
     /// scrollbar thumb or slider follows the pointer.
-    drag_button: Option<i32>,
+    drag_button: Option<(i32, i32, usize)>,
     /// The last pointer position, for the drag deltas.
     last_mouse: (f64, f64),
     /// Mixin injectors read from the loaded mods.

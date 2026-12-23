@@ -5,6 +5,7 @@ pub mod block_entity_builtins;
 pub mod bridge;
 pub mod builtins;
 pub mod census;
+mod chat_component;
 pub mod class;
 pub mod container_builtins;
 pub mod creative_tab_builtins;
