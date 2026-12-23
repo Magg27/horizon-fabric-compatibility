@@ -25,9 +25,11 @@ Measured against Minecraft 26.3 and the unchanged Tabbuso 1.3.0-test.31 JAR. Bas
 | 300 | 401.5 | 194.2 | 27.3–89.1 | 101.9–107.5 | 1203 |
 | 600 | 837.1 | 455.4 | 81.6–90.3 | 199.6–276.1 | 2403 |
 
+A final run after guarding the VM fast paths against registered Mixins measured fresh extraction at 36.6, 104.7 and 192.1 ms for 80, 300 and 600 players, respectively; repeated extraction at 5.3, 19.5–22.8 and 28.3–35.6 ms; and close/reopen at 25.9–26.6, 88.8–92.4 and 173.3–184.4 ms. The first one-player callback took 850.9 ms in that process.
+
 Earlier post-optimization runs reached 12.5–14.3 ms for warm 300-player callbacks and 31.1–31.7 ms for warm 600-player callbacks, illustrating substantial measurement variation in the shared environment. All final rich, reopen and continuous scenarios retained their expected name counts. The first callback and full rebuilds can still stall a frame, and the cache is owned by the mod rather than forced on unrelated mods.
 
-The rendering changes preserve styled component runs and inline objects, measure using the host font providers, keep fractional text origins and affine text poses, and intersect nested scissors. Rectangle and image transforms still use axis-aligned bounds; arbitrary rotated non-text geometry is not yet equivalent to Minecraft. The hosted overlay still falls back to Horizon for list objectives, and the host's existing skin-slot limit remains. The graphical results and multiplayer presentation require validation in a running Horizon instance.
+The rendering changes preserve styled component runs and inline objects, measure using the host font providers, keep fractional text origins and affine text poses, and intersect nested scissors. Rectangle and image transforms still use axis-aligned bounds; arbitrary rotated non-text geometry is not yet equivalent to Minecraft. The hosted overlay still falls back to Horizon for list objectives, and the host's existing skin-slot limit remains. Missing skin textures fall back to the matching default skin. The graphical results and multiplayer presentation require validation in a running Horizon instance.
 
 ## Verification
 
