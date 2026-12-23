@@ -21,3 +21,7 @@ A rich continuous callback benchmark after the equality correction retained all 
 The Horizon client and test targets type-checked. The launcher archive/executable validation tests passed in an isolated harness compiled from the corresponding source functions. Building the complete launcher test target was blocked by unavailable Fontconfig development files. The exact cause of the earlier import rejection was not reproduced; the importer now prefers native executable magic to ZIP probing and distinguishes missing API marks from invalid executable headers.
 
 No Tabbuso source or JAR was changed.
+
+## Renderer shutdown
+
+The live 26.3 client reached Tabbuso's title initialization with a complete Java classpath, then panicked in Vulkan swapchain destruction while the render-submit thread still held a surface texture. The renderer's fields were dropped in declaration order, with the surface before the submit queue. Explicit shutdown now stops the frame-generation presenter and closes and joins the submit worker before the surface is dropped. Queue shutdown is idempotent and does not panic a second time if its worker has already failed. `HORIZON_SUBMIT_THREAD=0` is a diagnostic workaround for existing builds, not a compatibility requirement. The worker-join regression ran without a GPU; the exact NVIDIA windowed swapchain crash requires live validation.
