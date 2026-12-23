@@ -1,4 +1,4 @@
 [submodule "workspace/horizon"]
 	path = workspace/horizon
-	url = https://github.com/lyricalfrog3/horizon.git
+	url = https://github.com/Magg27/horizon.git
 	branch = hfc
