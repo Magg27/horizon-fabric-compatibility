@@ -3780,6 +3780,14 @@ fn dispatch_builtin_inner(
     // models one as a heap map so `getProperty`/`setProperty` work and
     // `load`/`store` see real entries.
     if class_name == "java/util/Properties" {
+        if method_name == "<init>" {
+            if let Some(id) = args.first().and_then(Value::as_obj) {
+                if let Some(object) = heap.get_mut(id) {
+                    *object = JavaObject::Map(Vec::new());
+                }
+            }
+            return BuiltinResult::Handled(Value::NULL);
+        }
         // The runtime models `Properties` as a heap map (see `system_properties`),
         // so either shape is the receiver.
         let table = args
