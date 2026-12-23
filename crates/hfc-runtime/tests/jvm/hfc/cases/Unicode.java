@@ -198,8 +198,15 @@ public final class Unicode {
         }
     }
 
+    static String append_codepoints() {
+        StringBuilder b = new StringBuilder();
+        b.appendCodePoint(65).appendCodePoint(0x1f600).appendCodePoint(0x4e2d);
+        return b.toString() + "," + b.length() + "\n";
+    }
+
     public static String run() {
         StringBuilder out = new StringBuilder();
+        out.append("append_codepoints=").append(append_codepoints());
         out.append("length_charat=").append(length_charat());
         out.append("substrings=").append(substrings());
         out.append("index_of=").append(index_of());
