@@ -1265,7 +1265,7 @@ between snapshots, with only the listed-player collection. Host visibility
 changes also dispatch the corresponding HEAD injections.
 It does not mirror teams, score data or full player skin objects.
 
-Draws are cached until release or resize. Reopen to refresh the snapshot.
+Draws are replayed between extractions. A held overlay refreshes after at least 250 ms, with the delay extended to four times the last extraction duration for expensive callbacks. Opening and resizing trigger immediate extraction.
 Host font metrics and formatted components are shared with the GUI drawing
 bridge. Large lists can still stall on opening and allocations remain on the
 interpreter heap. See [the measured profile](../handoff/gui-player-list-profile.md). The optional `HFC_SOLO_TAB=1` with the above flag lets the key show a

@@ -1,0 +1,76 @@
+use hfc_runtime::{
+    bridge::{Flow, ListedPlayer, PlayerListFrame},
+    discovery::bridge_with_vanilla,
+    minecraft::{GuiDraw, MenuKind},
+};
+
+#[test]
+fn real_client_commands_menu_and_held_player_list() {
+    let Some(jar) = std::env::var_os("HFC_LIFECYCLE_MOD_JAR") else {
+        eprintln!("Set HFC_LIFECYCLE_MOD_JAR to the unmodified Tabbuso 26.3 test fixture");
+        return;
+    };
+    let mut bridge = bridge_with_vanilla().expect("matching Minecraft installation");
+    bridge.load_mod_jar(std::path::PathBuf::from(jar)).unwrap();
+    let dir = std::env::temp_dir().join(format!("hfc-client-lifecycle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    bridge.set_game_dir(Some(dir.clone()));
+    bridge.init().unwrap();
+    bridge.server_starting();
+    let _ = bridge.class_closure();
+    bridge.prepare_menu_contributions(MenuKind::Title, 640, 360);
+    for _ in 0..5 {
+        bridge.client_tick();
+    }
+    assert_eq!(bridge.intercept_client_command("tabbuso").unwrap(), Flow::Cancel);
+    assert!(bridge.take_client_chat().iter().any(|(component, _)| component.to_string().contains("Tabbuso")));
+    assert_eq!(bridge.intercept_run_command_click("/tabbuso config", false).unwrap(), Flow::Cancel);
+    bridge.client_tick();
+    assert!(bridge.current_screen().is_some());
+    assert!(!bridge.render_screen(640, 360, 0.).unwrap().unwrap().is_empty());
+    bridge.close_screen();
+    assert_eq!(bridge.intercept_client_command("tabbuso config").unwrap(), Flow::Cancel);
+    bridge.client_tick();
+    assert!(bridge.current_screen().is_some());
+    assert!(!bridge.render_screen(640, 360, 0.).unwrap().unwrap().is_empty());
+    bridge.close_screen();
+
+    let mut frame = PlayerListFrame {
+        width: 960,
+        height: 540,
+        online: true,
+        header: Some(serde_json::json!("Initial header")),
+        footer: Some(serde_json::json!("Initial footer")),
+        players: (0..80).map(|i| ListedPlayer {
+            uuid: i as u128 + 1,
+            name: format!("Player{i:04}"),
+            latency: i,
+            game_mode: 0,
+            list_order: i,
+            show_hat: true,
+            skin: "minecraft:entity/player/wide/steve".into(),
+            display: Some(serde_json::json!({"text":format!("Player{i:04}"),"color":"#55ff55"})),
+        }).collect(),
+    };
+    let contains = |draws: &[GuiDraw], name: &str| draws.iter().any(|draw| matches!(draw, GuiDraw::Text { text, .. } if text.contains(name)));
+    let first = bridge.render_player_list(&frame).unwrap().unwrap();
+    assert!(contains(&first, "Player0000"));
+    assert!(contains(&first, "Initial header"));
+    assert!(contains(&first, "Initial footer"));
+    frame.players[0].name = "ChangedName".into();
+    frame.players[0].display = Some(serde_json::json!({"text":"ChangedName","color":"#ff5555"}));
+    frame.header = Some(serde_json::json!("Changed header"));
+    frame.footer = Some(serde_json::json!("Changed footer"));
+    for _ in 0..5 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        bridge.client_tick();
+    }
+    let updated = bridge.render_player_list(&frame).unwrap().unwrap();
+    assert!(contains(&updated, "ChangedName"));
+    assert!(!contains(&updated, "Player0000"));
+    assert!(contains(&updated, "Changed header"));
+    assert!(contains(&updated, "Changed footer"));
+    bridge.set_player_list_visible(false).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
