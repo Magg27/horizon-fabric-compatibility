@@ -6058,6 +6058,29 @@ fn dispatch_builtin_inner(
         return BuiltinResult::Handled(Value::NULL);
     }
 
+    if class_name == "java/lang/ref/Reference"
+        && let Some(id) = args.first().and_then(Value::as_obj)
+        && let Some(JavaObject::Instance { fields, .. }) = heap.get_mut(id)
+    {
+        match (method_name, descriptor) {
+            ("get0", "()Ljava/lang/Object;") => {
+                return BuiltinResult::Handled(
+                    fields.get("referent").cloned().unwrap_or(Value::NULL),
+                );
+            }
+            ("clear0", "()V") => {
+                fields.insert("referent".into(), Value::NULL);
+                return BuiltinResult::Handled(Value::NULL);
+            }
+            ("refersTo0", "(Ljava/lang/Object;)Z") if args.len() == 2 => {
+                return BuiltinResult::Handled(Value::from_bool(
+                    fields.get("referent").unwrap_or(&Value::NULL) == &args[1],
+                ));
+            }
+            _ => {}
+        }
+    }
+
     if class_name.starts_with("java/lang/ref/ReferenceQueue") {
         if method_name == "poll" {
             return BuiltinResult::Handled(Value::NULL);

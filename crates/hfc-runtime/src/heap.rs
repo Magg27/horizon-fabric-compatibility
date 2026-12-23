@@ -165,12 +165,17 @@ fn default_properties() -> BTreeMap<String, String> {
     ] {
         properties.insert(key.to_string(), value.to_string());
     }
-    if let Ok(home) = std::env::var("HOME") {
-        properties.insert("user.home".to_string(), home);
-    }
-    if let Ok(name) = std::env::var("USER") {
-        properties.insert("user.name".to_string(), name);
-    }
+    let home = std::env::var("HOME")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "?".into());
+    let name = ["USER", "LOGNAME", "USERNAME"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find(|value| !value.is_empty())
+        .unwrap_or_else(|| "?".into());
+    properties.insert("user.home".to_string(), home);
+    properties.insert("user.name".to_string(), name);
     properties
 }
 

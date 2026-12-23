@@ -154,6 +154,7 @@ pub struct Interpreter {
     pub missing: Vec<String>,
     /// Tasks given to `MinecraftServer.execute`, run by [`Self::run_server_tasks`].
     pub server_tasks: std::collections::VecDeque<Value>,
+    client_tasks: std::collections::VecDeque<Value>,
     /// Optional instruction budget. `None` runs without a limit, as a JVM does.
     /// A finite budget keeps a mis-decoded branch from hanging the host.
     pub step_budget: Option<u64>,
@@ -262,6 +263,7 @@ impl Interpreter {
             static_singletons: HashMap::new(),
             trace_missing: false,
             server_tasks: std::collections::VecDeque::new(),
+            client_tasks: std::collections::VecDeque::new(),
             missing: Vec::new(),
             step_budget: None,
             call_depth: 0,
@@ -302,6 +304,7 @@ impl Interpreter {
             static_singletons: HashMap::new(),
             trace_missing: false,
             server_tasks: std::collections::VecDeque::new(),
+            client_tasks: std::collections::VecDeque::new(),
             missing: Vec::new(),
             step_budget: None,
             call_depth: 0,
@@ -821,6 +824,34 @@ impl Interpreter {
                 log::warn!("server task failed: {error}");
             }
         }
+    }
+
+    pub(crate) fn run_client_tasks(&mut self, budget: u64) {
+        self.with_budget(budget, |interp| {
+            for _ in 0..256 {
+                if interp.step_budget == Some(0) {
+                    break;
+                }
+                let Some(task) = interp.client_tasks.pop_front() else {
+                    break;
+                };
+                let unresolved = interp.unresolved_calls;
+                let abandoned = interp.abandoned_entrypoints.len();
+                if let Err(error) =
+                    interp.execute_method("java/lang/Runnable", "run", "()V", &[task])
+                {
+                    log::warn!("Fabric client task failed: {error}");
+                } else if interp.abandoned_entrypoints.len() != abandoned {
+                    log::warn!("Fabric client task stopped before completion");
+                }
+                if interp.unresolved_calls != unresolved {
+                    log::warn!(
+                        "Fabric client task hit unresolved symbol: {}",
+                        interp.last_unresolved.as_deref().unwrap_or("unknown")
+                    );
+                }
+            }
+        });
     }
 
     /// Public fields of host-backed objects that mods read directly.
@@ -1885,6 +1916,23 @@ impl Interpreter {
                         &[factory, listeners],
                     );
                 }
+            }
+        }
+
+        if matches!(class_name, "net/minecraft/client/Minecraft" | "net/minecraft/util/thread/BlockableEventLoop" | "net/minecraft/util/thread/ReentrantBlockableEventLoop")
+            && args.first().and_then(Value::as_obj).and_then(|id| self.heap.get(id)).is_some_and(|object| matches!(object, JavaObject::Instance { class_name, .. } if class_name == "net/minecraft/client/Minecraft"))
+        {
+            match (method_name, descriptor) {
+                ("isSameThread", "()Z") => return Ok(Value::from_bool(true)),
+                ("execute", "(Ljava/lang/Runnable;)V") if args.len() == 2 => {
+                    return self.execute_method("java/lang/Runnable", "run", "()V", &args[1..]);
+                }
+                ("schedule", "(Ljava/lang/Runnable;)V") if args.len() == 2 => {
+                    self.heap.note_escape();
+                    self.client_tasks.push_back(args[1].clone());
+                    return Ok(Value::NULL);
+                }
+                _ => {}
             }
         }
 
@@ -3174,6 +3222,7 @@ impl Interpreter {
         budget: u64,
     ) -> Result<Option<Value>> {
         let abandoned = self.abandoned_entrypoints.len();
+        let unresolved = self.unresolved_calls;
         let result = self.with_budget(budget, |interp| {
             interp.run_injectors(
                 class,
@@ -3184,6 +3233,12 @@ impl Interpreter {
                 None,
             )
         });
+        if self.unresolved_calls != unresolved {
+            log::warn!(
+                "Fabric host Mixin {class}.{method} hit unresolved symbol: {}",
+                self.last_unresolved.as_deref().unwrap_or("unknown")
+            );
+        }
         if let Some(exception) = self.pending_exception.take() {
             return Err(Error::new(
                 "host mixin",

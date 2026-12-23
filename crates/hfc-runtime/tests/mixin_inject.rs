@@ -887,3 +887,105 @@ public class CommandMixin {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn client_executor_runs_inline_and_scheduled_java_tasks() {
+    let Some(java) = java() else {
+        eprintln!("skipped: no java on PATH or in JAVA_HOME");
+        return;
+    };
+    let Some(minecraft) = hfc_runtime::discovery::minecraft_dir() else {
+        eprintln!("skipped: no Minecraft installation");
+        return;
+    };
+    let Some(client) = hfc_runtime::discovery::version_jar(&minecraft) else {
+        eprintln!("skipped: no Minecraft client jar");
+        return;
+    };
+    let Some(image) = jimage(&minecraft) else {
+        eprintln!("skipped: no JDK image");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("hfc-client-executor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let source = r#"
+package example.executor;
+import net.minecraft.client.Minecraft;
+import java.lang.ref.SoftReference;
+import java.lang.ref.WeakReference;
+
+public class Probe {
+    public static int witness;
+    public static int start() {
+        Minecraft client = Minecraft.getInstance();
+        if (!client.isSameThread()) return -1;
+        client.execute(() -> witness = 1);
+        client.schedule(() -> witness = witness * 10 + 2);
+        client.schedule(() -> witness = witness * 10 + 3);
+        return witness;
+    }
+    public static int references() {
+        Object obj = new Object();
+        SoftReference<Object> soft = new SoftReference<>(obj);
+        WeakReference<Object> weak = new WeakReference<>(obj);
+        if (soft.get() != obj || weak.get() != obj) return -1;
+        if (!weak.refersTo(obj)) return -2;
+        weak.clear();
+        soft.clear();
+        return weak.get() == null && soft.get() == null && weak.refersTo(null) ? 1 : -3;
+    }
+}
+"#;
+    compile(
+        &java,
+        &[("example/executor/Probe.java", source)],
+        &dir,
+        Some(&client),
+    )
+    .unwrap();
+    let jar_path = dir.join("probe.jar");
+    jar(
+        &dir.join("classes"),
+        &jar_path,
+        &[(
+            "fabric.mod.json",
+            r#"{"schemaVersion":1,"id":"executor_probe","version":"1.0.0"}"#.into(),
+        )],
+    )
+    .unwrap();
+    let mut bridge = FabricBridge::new();
+    bridge.add_jar(&client).unwrap();
+    for library in hfc_runtime::discovery::jars(&minecraft) {
+        bridge.add_jar(&library).unwrap();
+    }
+    bridge.add_jimage(&image).unwrap();
+    bridge.load_mod_jar(&jar_path).unwrap();
+    bridge.init().unwrap();
+    let class = "example/executor/Probe";
+    bridge.interp.trace_missing = true;
+    assert_eq!(
+        bridge
+            .interp
+            .execute_method(class, "start", "()I", &[])
+            .unwrap()
+            .as_int(),
+        1
+    );
+    assert_eq!(static_int(&bridge, class, "witness"), Some(1));
+    bridge.client_tick();
+    assert_eq!(static_int(&bridge, class, "witness"), Some(123));
+    assert_eq!(
+        bridge
+            .interp
+            .execute_method(class, "references", "()I", &[])
+            .unwrap()
+            .as_int(),
+        1
+    );
+    assert!(
+        bridge.interp.missing.is_empty(),
+        "{:?}",
+        bridge.interp.missing
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

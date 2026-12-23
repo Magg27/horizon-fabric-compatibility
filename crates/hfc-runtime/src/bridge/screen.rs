@@ -102,6 +102,23 @@ impl FabricBridge {
         height: i32,
         partial_tick: f32,
     ) -> Result<Option<Vec<GuiDraw>>> {
+        let result = self.render_screen_inner(width, height, partial_tick);
+        let error = result.as_ref().err().map(ToString::to_string);
+        if self.screen_error != error {
+            if let Some(error) = &error {
+                log::warn!("Fabric screen render failed: {error}");
+            }
+            self.screen_error = error;
+        }
+        result
+    }
+
+    fn render_screen_inner(
+        &mut self,
+        width: i32,
+        height: i32,
+        partial_tick: f32,
+    ) -> Result<Option<Vec<GuiDraw>>> {
         let Some(screen) = self.prepare_screen(width, height)? else {
             return Ok(None);
         };
@@ -142,6 +159,7 @@ impl FabricBridge {
 
     /// `Screen.tick()`, plus Fabric's `ClientTickEvents.END_CLIENT_TICK`.
     pub fn client_tick(&mut self) {
+        self.interp.run_client_tasks(super::ENTRYPOINT_BUDGET);
         if let Some(screen) = self.current_screen() {
             let _ = self.interp.execute_method(
                 "net/minecraft/client/gui/screens/Screen",

@@ -260,6 +260,20 @@ real-classpath test checks a synthetic mod's callback against the actual
 Minecraft method, including cancellation, ordinary command fall-through and
 exception handling.
 
+Client executor calls on the host-backed Minecraft instance now execute inline
+for `execute(Runnable)` and queue `schedule(Runnable)` for the next client tick.
+The tick drains at most 256 tasks under one instruction budget and reports
+failures, including unresolved symbols. This is a single-threaded client
+executor, not a general JVM threading implementation. JDK reference access
+and explicit clearing use the reference's real referent field; automatic
+weak/soft reference reclamation is not modeled. System user properties always
+have non-null values even in a headless process without USER or HOME.
+Screen render failures are logged when the error changes instead of being
+silently converted to an empty display list by the host. The real-classpath
+executor regression checks immediate and deferred tasks, FIFO order and
+weak/soft reference get, refersTo and clear behavior.
+
+
 Reflection that constructs objects (`Class.getConstructor`/`getDeclaredConstructor` and
 `Constructor.newInstance`) runs the class's real constructor. That is how JamLib's
 `ConfigManager` builds a mod's config class, so Right Click Harvest's `Config` and its enums come

@@ -28,6 +28,9 @@ impl FabricBridge {
             &[Value::Object(Some(listener)), Value::Object(Some(command))],
             ENTRYPOINT_BUDGET,
         )?;
+        if cancelled.is_some() {
+            log::debug!("Fabric client command cancelled by Mixin");
+        }
         Ok(if cancelled.is_some() {
             Flow::Cancel
         } else {

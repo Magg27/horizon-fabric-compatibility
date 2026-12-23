@@ -269,6 +269,7 @@ pub struct FabricBridge {
     /// The screen object currently hosted by the client, and the GUI size it
     /// was initialized for. A changed object or size re-runs `Screen.init`.
     screen_id: Option<usize>,
+    screen_error: Option<String>,
     screen_width: i32,
     screen_height: i32,
     /// The button held since a press on the screen (26.3's `MouseHandler`
@@ -365,6 +366,7 @@ impl FabricBridge {
             translations: HashMap::new(),
             initialized: false,
             screen_id: None,
+            screen_error: None,
             screen_width: 0,
             screen_height: 0,
             drag_button: None,
@@ -526,6 +528,7 @@ impl FabricBridge {
             translations: HashMap::new(),
             initialized: false,
             screen_id: None,
+            screen_error: None,
             screen_width: 0,
             screen_height: 0,
             drag_button: None,
