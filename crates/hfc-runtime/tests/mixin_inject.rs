@@ -989,3 +989,124 @@ public class Probe {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn constructed_properties_keep_their_own_entries_and_defaults() {
+    let Some(java) = java() else {
+        eprintln!("skipped: no java on PATH or in JAVA_HOME");
+        return;
+    };
+    let Some(minecraft) = hfc_runtime::discovery::minecraft_dir() else {
+        eprintln!("skipped: no Minecraft installation");
+        return;
+    };
+    let Some(image) = jimage(&minecraft) else {
+        eprintln!("skipped: no JDK image");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("hfc-properties-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let source = r#"
+package example.properties;
+import java.util.Properties;
+import java.util.UUID;
+import java.io.StringReader;
+
+public class Probe {
+    public static int save() throws Exception {
+        var dir = java.nio.file.Files.createDirectories(java.nio.file.Path.of("config"));
+        var target = dir.resolve("settings.properties");
+        for (String value : new String[]{"first", "second"}) {
+            var temp = java.nio.file.Files.createTempFile(dir, "prefs-", ".tmp");
+            Properties props = new Properties();
+            props.setProperty("test", value);
+            try (var writer = java.nio.file.Files.newBufferedWriter(temp)) {
+                props.store(writer, null);
+            }
+            java.nio.file.Files.move(temp, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            if (java.nio.file.Files.exists(temp)) return -1;
+            if (!java.nio.file.Files.readString(target).contains("test=" + value)) return -2;
+        }
+        return 1;
+    }
+
+    public static int uuid() {
+        UUID first = UUID.nameUUIDFromBytes(new byte[0]);
+        UUID second = UUID.nameUUIDFromBytes(new byte[] {0, (byte)128, (byte)255, 10});
+        byte[] multi = new byte[128];
+        for (int i = 0; i < multi.length; i++) multi[i] = (byte)i;
+        UUID third = UUID.nameUUIDFromBytes(multi);
+        if (first.getMostSignificantBits() != 0xd41d8cd98f003204L ||
+            first.getLeastSignificantBits() != 0xa9800998ecf8427eL) return -1;
+        if (second.getMostSignificantBits() != 0x43d15741e7af340aL ||
+            second.getLeastSignificantBits() != 0x800159caaa004057L) return -2;
+        if (third.getMostSignificantBits() != 0x37eff01866ba3f53L ||
+            third.getLeastSignificantBits() != 0x8421b30b7cbefcacL) return -3;
+        return 1;
+    }
+
+    public static int run() throws Exception {
+        Properties defaults = new Properties();
+        defaults.setProperty("mode", "ROWS");
+        Properties values = new Properties(defaults);
+        if (!"ROWS".equals(values.getProperty("mode"))) return -1;
+        if (!values.isEmpty()) return -2;
+        values.setProperty("mode", "COLUMNS");
+        if (!"COLUMNS".equals(values.getProperty("mode"))) return -3;
+        if (!"COLUMNS".equals(values.setProperty("mode", "AUTO"))) return -4;
+        values.load(new StringReader("scale=2\ncount=40\n"));
+        if (values.size() != 3 || !"2".equals(values.getProperty("scale"))) return -5;
+        if (!"40".equals(values.getProperty("count"))) return -6;
+        if (values.getProperty("java.version") != null) return -7;
+        return "AUTO".equals(values.getProperty("mode")) ? 1 : -8;
+    }
+}
+"#;
+    compile(
+        &java,
+        &[("example/properties/Probe.java", source)],
+        &dir,
+        None,
+    )
+    .unwrap();
+    let jar_path = dir.join("probe.jar");
+    jar(&dir.join("classes"), &jar_path, &[]).unwrap();
+    let mut bridge = FabricBridge::new();
+    bridge.add_jimage(&image).unwrap();
+    bridge.add_jar(&jar_path).unwrap();
+    bridge.interp.trace_missing = true;
+    let result = bridge
+        .interp
+        .execute_method("example/properties/Probe", "run", "()I", &[])
+        .unwrap();
+    assert_eq!(result.as_int(), 1, "{:?}", bridge.interp.missing);
+    let result = bridge
+        .interp
+        .execute_method("example/properties/Probe", "uuid", "()I", &[])
+        .unwrap();
+    assert_eq!(result.as_int(), 1, "{:?}", bridge.interp.missing);
+    assert!(
+        bridge.interp.missing.is_empty(),
+        "{:?}",
+        bridge.interp.missing
+    );
+    for root in [None, Some(dir.clone())] {
+        bridge.set_game_dir(root);
+        let result = bridge
+            .interp
+            .execute_method("example/properties/Probe", "save", "()I", &[])
+            .unwrap();
+        assert_eq!(result.as_int(), 1, "{:?}", bridge.interp.missing);
+        assert!(
+            bridge.interp.missing.is_empty(),
+            "{:?}",
+            bridge.interp.missing
+        );
+    }
+    assert!(
+        std::fs::read_to_string(dir.join("config/settings.properties"))
+            .unwrap()
+            .contains("test=second")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

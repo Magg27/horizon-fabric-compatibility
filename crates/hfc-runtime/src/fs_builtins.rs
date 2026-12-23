@@ -537,6 +537,106 @@ pub fn file_system_method(
                 _ => None,
             }
         }
+        "java/nio/file/FileSystem" if method_name == "supportedFileAttributeViews" => {
+            let basic = Value::Object(Some(heap.alloc_string("basic")));
+            handled(Value::Object(Some(heap.alloc_set(vec![basic]))))
+        }
+        "java/nio/file/Files" if method_name == "createTempFile" => {
+            use std::hash::{BuildHasher, RandomState};
+            let (dir, parts) = match args {
+                [parent, rest @ ..] if args.len() == 4 => (path_of(heap, parent)?, rest),
+                [_, _, _] => {
+                    let dir = vfs::join(&game_dir(heap), "tmp");
+                    heap.fs.create_dirs(&dir);
+                    (dir, args)
+                }
+                _ => return None,
+            };
+            let prefix = string_of(heap, &parts[0]).unwrap_or_default();
+            let suffix = string_of(heap, &parts[1]).unwrap_or_else(|| ".tmp".into());
+            if prefix.contains(['/', '\\', '\0']) || suffix.contains(['/', '\\', '\0']) {
+                return Some(BuiltinResult::Threw(crate::num_builtins::exception(
+                    heap,
+                    "java/lang/IllegalArgumentException",
+                    "Invalid temporary file name",
+                )));
+            }
+            if let Some(JavaObject::Array { elements, .. }) =
+                parts[2].as_obj().and_then(|id| heap.get(id))
+                && !elements.is_empty()
+            {
+                return Some(BuiltinResult::Threw(crate::num_builtins::exception(
+                    heap,
+                    "java/lang/UnsupportedOperationException",
+                    "Initial file attributes",
+                )));
+            }
+            if heap.fs.is_dir(&dir) {
+                let seed = RandomState::new();
+                for i in 0..64 {
+                    let path = vfs::join(&dir, &format!("{prefix}{}{suffix}", seed.hash_one(i)));
+                    if heap.fs.create_file_exclusive(&path) {
+                        return handled(alloc_path(heap, &path));
+                    }
+                    if !heap.fs.exists(&path) {
+                        break;
+                    }
+                }
+            }
+            Some(BuiltinResult::Threw(crate::num_builtins::exception(
+                heap,
+                "java/io/IOException",
+                &dir,
+            )))
+        }
+        "java/nio/file/Files" if method_name == "move" => {
+            let from = path_of(heap, args.first()?)?;
+            let to = path_of(heap, args.get(1)?)?;
+            let JavaObject::Array { elements, .. } = heap.get(args.get(2)?.as_obj()?)? else {
+                return None;
+            };
+            let mut replace = false;
+            let mut atomic = false;
+            for option in elements {
+                let name = match option.as_obj().and_then(|id| heap.get(id)) {
+                    Some(JavaObject::Instance { class_name, fields })
+                        if class_name == "java/nio/file/StandardCopyOption" =>
+                    {
+                        fields.get("name").and_then(|n| string_of(heap, n))
+                    }
+                    _ => None,
+                };
+                match name.as_deref() {
+                    Some("REPLACE_EXISTING") => replace = true,
+                    Some("ATOMIC_MOVE") => atomic = true,
+                    _ => {
+                        return Some(BuiltinResult::Threw(crate::num_builtins::exception(
+                            heap,
+                            "java/lang/UnsupportedOperationException",
+                            "Move option",
+                        )));
+                    }
+                }
+            }
+            let error = if !heap.fs.exists(&from) {
+                "java/nio/file/NoSuchFileException"
+            } else if from == to {
+                return handled(args[1].clone());
+            } else if !replace && !atomic && heap.fs.exists(&to) {
+                "java/nio/file/FileAlreadyExistsException"
+            } else if heap.fs.rename(&from, &to) {
+                return handled(args[1].clone());
+            } else if atomic {
+                "java/nio/file/AtomicMoveNotSupportedException"
+            } else {
+                "java/io/IOException"
+            };
+            Some(BuiltinResult::Threw(crate::num_builtins::exception(
+                heap,
+                error,
+                &format!("{from} -> {to}"),
+            )))
+        }
         "java/nio/file/Files" => {
             let path = path_of(heap, args.first()?)?;
             match method_name {

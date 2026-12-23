@@ -274,7 +274,11 @@ impl Vfs {
         }
         let mut current = String::new();
         for part in join("", path).split('/').filter(|p| !p.is_empty()) {
-            current = format!("{current}/{part}");
+            current = if current.is_empty() && !path.starts_with('/') {
+                part.to_string()
+            } else {
+                format!("{current}/{part}")
+            };
             self.dirs.insert(current.clone());
         }
         true
@@ -437,7 +441,8 @@ impl Vfs {
             };
             return std::fs::rename(from, to).is_ok();
         }
-        if !self.exists(&from) || self.exists(&to) {
+        if !self.exists(&from) || (self.exists(&to) && !(self.is_file(&from) && self.is_file(&to)))
+        {
             return false;
         }
         if let Some(parent) = parent(&to)

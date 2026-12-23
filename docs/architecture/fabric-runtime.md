@@ -273,6 +273,21 @@ silently converted to an empty display list by the host. The real-classpath
 executor regression checks immediate and deferred tasks, FIFO order and
 weak/soft reference get, refersTo and clear behavior.
 
+Constructed `java.util.Properties` instances now run their own JDK methods
+against their backing map, rather than using the system-property map stand-in.
+This preserves entries written by mods, inherited defaults and configuration
+loaded from a reader. The runtime implements `UUID.nameUUIDFromBytes(byte[])`
+at the host boundary with the MD5 algorithm from the MIT-licensed Horizon
+`crates/horizon-core/src/random/hash.rs` (pinned revision
+`9df6650a60cdf41dc2799da383ac2aa0fcc177ea`), including version and variant bits.
+This does not implement general Java security providers or MessageDigest.
+The regression checks properties and binary UUID inputs against known results.
+The NIO bridge creates temporary files exclusively inside the VFS and uses
+rename for moves, including atomic replacement on supported filesystems.
+Nonempty initial attributes and cross-filesystem copying are unsupported.
+The regression writes and replaces properties in memory and on disk.
+
+
 
 Reflection that constructs objects (`Class.getConstructor`/`getDeclaredConstructor` and
 `Constructor.newInstance`) runs the class's real constructor. That is how JamLib's
