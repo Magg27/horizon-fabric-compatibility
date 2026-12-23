@@ -7096,6 +7096,66 @@ fn dispatch_builtin_inner(
     // Minecraft's client singleton. Mods read `font`, `gui`, `options`,
     // `level`, `player` and `window` from it, and open their screens through
     // `minecraft.gui.setScreen`.
+    if let Some(id) = heap.tab_connection {
+        if class_name == "net/minecraft/client/multiplayer/PlayerInfo"
+            && method_name == "getSkin"
+            && let Some(JavaObject::Instance { fields, .. }) =
+                args[0].as_obj().and_then(|id| heap.get(id))
+            && let Some(skin) = fields.get("skin")
+        {
+            return BuiltinResult::Handled(skin.clone());
+        }
+        if class_name == "net/minecraft/client/gui/components/PlayerFaceExtractor"
+            && method_name == "extractRenderState"
+            && let [graphics, skin, x, y, size] = args
+            && let Some(graphics) = graphics.as_obj()
+            && let Some(JavaObject::Instance { fields, .. }) =
+                skin.as_obj().and_then(|id| heap.get(id))
+            && let Some(texture) = fields
+                .get("texture")
+                .and_then(Value::as_obj)
+                .and_then(|id| heap.get_string(id))
+        {
+            let texture = format!("hfc:player_face/{texture}");
+            push_gui_draw(
+                heap,
+                graphics,
+                GuiDraw::Blit {
+                    texture,
+                    x: x.as_int(),
+                    y: y.as_int(),
+                    width: size.as_int(),
+                    height: size.as_int(),
+                    u0: 0.125,
+                    u1: 0.25,
+                    v0: 0.125,
+                    v1: 0.25,
+                },
+            );
+            return BuiltinResult::Handled(Value::NULL);
+        }
+        if class_name == "net/minecraft/client/multiplayer/ClientLevel"
+            && method_name == "getScoreboard"
+            && let Some(JavaObject::Instance { fields, .. }) = heap.get(id)
+        {
+            return BuiltinResult::Handled(fields["scoreboard"].clone());
+        }
+        if class_name == "net/minecraft/client/Minecraft" && method_name == "getConnection" {
+            return BuiltinResult::Handled(Value::Object(Some(id)));
+        }
+        if class_name == "net/minecraft/client/multiplayer/ClientPacketListener"
+            && args.first().and_then(Value::as_obj) == Some(id)
+            && let Some(JavaObject::Instance { fields, .. }) = heap.get(id)
+        {
+            match method_name {
+                "getListedOnlinePlayers" => {
+                    return BuiltinResult::Handled(fields["listedPlayers"].clone());
+                }
+                "onlineMode" => return BuiltinResult::Handled(fields["onlineMode"].clone()),
+                _ => {}
+            }
+        }
+    }
     if class_name == "net/minecraft/client/Minecraft" {
         if method_name == "getInstance" {
             if let Some(id) = heap.get_singleton("net/minecraft/client/Minecraft") {
@@ -7694,17 +7754,17 @@ fn dispatch_builtin_inner(
             let mut current = String::new();
             for word in text.split_inclusive(' ') {
                 if !current.is_empty() && text_width(&(current.clone() + word)) > max {
-                    lines.push(heap.alloc_string(current.trim_end().to_string()));
+                    lines.push(current.trim_end().to_string());
                     current.clear();
                 }
                 current.push_str(word);
             }
             if !current.is_empty() {
-                lines.push(heap.alloc_string(current.trim_end().to_string()));
+                lines.push(current.trim_end().to_string());
             }
             let values = lines
                 .into_iter()
-                .map(|id| Value::Object(Some(id)))
+                .map(|line| alloc_formatted_char_sequence_colored(heap, line, None))
                 .collect();
             let list = heap.alloc_list(values);
             return BuiltinResult::Handled(Value::Object(Some(list)));

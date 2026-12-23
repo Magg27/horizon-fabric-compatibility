@@ -2733,6 +2733,52 @@ impl Interpreter {
             return Ok(self.resolve_static_field("net/minecraft/world/item/Rarity", field));
         }
 
+        if class_name == "net/minecraft/util/FormattedCharSink"
+            && method_name == "accept"
+            && let [sink, _, _, codepoint] = args
+            && let Some(JavaObject::Instance { class_name, fields }) =
+                sink.as_obj().and_then(|id| self.heap.get(id))
+            && class_name == "net/minecraft/util/FormattedCharSink"
+            && let Some(buffer) = fields.get("codepoints").and_then(Value::as_obj)
+            && let Some(JavaObject::List(items)) = self.heap.get_mut(buffer)
+        {
+            items.push(codepoint.clone());
+            return Ok(Value::from_bool(true));
+        }
+        let mut formatted_args;
+        let mut args = args;
+        if class_name == "net/minecraft/client/gui/GuiGraphicsExtractor"
+            && matches!(method_name, "text" | "centeredText")
+            && descriptor.contains("Lnet/minecraft/util/FormattedCharSequence;")
+            && let Some(sequence) = args.get(2)
+            && let Some(JavaObject::Instance {
+                class_name: implementation,
+                ..
+            }) = sequence.as_obj().and_then(|id| self.heap.get(id))
+            && implementation != "net/minecraft/util/FormattedCharSequence"
+        {
+            let implementation = implementation.clone();
+            let buffer = self.heap.alloc_list(Vec::new());
+            let sink = self.heap.alloc(JavaObject::Instance {
+                class_name: "net/minecraft/util/FormattedCharSink".into(),
+                fields: [("codepoints".into(), Value::Object(Some(buffer)))].into(),
+            });
+            self.execute_method(
+                &implementation,
+                "accept",
+                "(Lnet/minecraft/util/FormattedCharSink;)Z",
+                &[sequence.clone(), Value::Object(Some(sink))],
+            )?;
+            if let Some(JavaObject::List(points)) = self.heap.get(buffer) {
+                let text: String = points
+                    .iter()
+                    .filter_map(|p| char::from_u32(p.as_int() as u32))
+                    .collect();
+                formatted_args = args.to_vec();
+                formatted_args[2] = Value::Object(Some(self.heap.alloc_string_uninterned(text)));
+                args = &formatted_args;
+            }
+        }
         // A `FormattedCharSequence` the runtime built carries plain text; its
         // `accept` feeds each codepoint to a `FormattedCharSink`, which is how
         // library code (Iceberg's `StringRecomposer`) reads a tooltip line.

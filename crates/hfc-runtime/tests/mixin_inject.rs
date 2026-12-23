@@ -839,6 +839,29 @@ public class CommandMixin {
         .copied()
         .chain([
             ("example/command/CommandMixin.java", mixin),
+            ("example/command/ListMixin.java", r#"
+package example.command;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.scores.Scoreboard;
+import net.minecraft.world.scores.Objective;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+@Mixin(targets = "net.minecraft.client.gui.components.PlayerTabOverlay")
+public class ListMixin {
+    private int left = 7;
+    @Inject(method = "extractRenderState", at = @At("HEAD"), cancellable = true)
+    private void draw(GuiGraphicsExtractor g, int w, Scoreboard board, Objective objective, CallbackInfo ci) {
+        var rows = Minecraft.getInstance().getConnection().getListedOnlinePlayers();
+        if (rows.isEmpty()) return;
+        g.fill(left, 2, w, rows.iterator().next().getLatency(), -1);
+        ci.cancel();
+    }
+}
+"#),
             ("example/command/ClickMixin.java", r#"
 package example.command;
 import net.minecraft.network.chat.ClickEvent;
@@ -870,7 +893,7 @@ public class ClickMixin {
     let jar_path = dir.join("command.jar");
     jar(&dir.join("classes"), &jar_path, &[
         ("fabric.mod.json", r#"{"schemaVersion":1,"id":"command_probe","version":"1.0.0","mixins":["command.mixins.json"]}"#.into()),
-        ("command.mixins.json", r#"{"package":"example.command","mixins":["CommandMixin","ClickMixin"]}"#.into()),
+        ("command.mixins.json", r#"{"package":"example.command","mixins":["CommandMixin","ClickMixin","ListMixin"]}"#.into()),
     ]).unwrap();
     let mut bridge = FabricBridge::new();
     bridge.add_jar(&client).unwrap();
@@ -885,7 +908,7 @@ public class ClickMixin {
     bridge.init().unwrap();
     assert_eq!(
         bridge.census_mixins().wired.len(),
-        2,
+        3,
         "{:?}",
         bridge.census_mixins().unsupported
     );
@@ -914,6 +937,18 @@ public class ClickMixin {
         bridge.intercept_client_command("say hello").unwrap(),
         hfc_runtime::bridge::Flow::Continue
     );
+    use hfc_runtime::bridge::{ListedPlayer, PlayerListFrame};
+    let mut frame = PlayerListFrame {
+        width: 640, height: 360, online: true, header: None, footer: None, players: Vec::new(),
+    };
+    assert!(bridge.render_player_list(&frame).unwrap().is_none());
+    frame.players.push(ListedPlayer {
+        uuid: 42, name: "Example".into(), latency: 33, game_mode: 0, list_order: 0,
+        show_hat: true, skin: String::new(), display: None,
+    });
+    assert_eq!(bridge.render_player_list(&frame).unwrap().unwrap(), vec![
+        hfc_runtime::minecraft::GuiDraw::Fill { x1: 7, y1: 2, x2: 640, y2: 33, color: -1 }
+    ]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

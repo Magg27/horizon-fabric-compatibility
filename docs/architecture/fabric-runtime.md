@@ -1251,3 +1251,19 @@ action. Unhandled links retain normal confirmation and server routing.
 Direct command feedback is drained after the callback, while deferred messages
 remain on the client tick. Set `HFC_TRACE_COMMANDS=1` to log elapsed callback
 time, cancellation and the number of queued messages without command text.
+
+### Experimental player list
+
+With `HFC_PLAYER_LIST=1`, the client offers a snapshot of the listed players,
+display names, game modes, latencies, skins and plain header/footer to
+`PlayerTabOverlay.extractRenderState` HEAD injectors. The overlay persists
+between openings. A cancelled invocation with recorded draws replaces the
+native list. An error, empty output, no cancellation or a list scoreboard
+objective keeps the native renderer. The bridge supplies an empty Java
+scoreboard, a temporary connection and only the listed-player collection.
+It does not mirror teams, score data or full player skin objects.
+
+Draws are cached until release or resize. Reopen to refresh the snapshot.
+Large lists can stall on opening and allocations remain on the interpreter
+heap. The optional `HFC_SOLO_TAB=1` with the above flag lets the key show a
+solo list without an objective. Hidden HUD and inactive key rules still apply.

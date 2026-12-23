@@ -327,6 +327,8 @@ mod events;
 pub(crate) mod items;
 mod menu;
 mod screen;
+mod player_list;
+pub use player_list::{ListedPlayer, PlayerListFrame};
 mod textures;
 
 mod block_cache;
