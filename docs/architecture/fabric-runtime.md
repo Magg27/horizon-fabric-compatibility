@@ -247,6 +247,19 @@ and arbitrary list implementations are not supported by this selection path.
 Wiring a callback does not imply that Horizon calls the target or that the
 mod's HUD works.
 
+Horizon now invokes verified HEAD injectors for
+`ClientPacketListener.sendCommand(String)` before forwarding commands to its
+native command path. A cancelled callback prevents forwarding; an uncancelled
+callback leaves the ordinary command path intact. Callback failures are logged
+and block forwarding rather than sending a potentially local command to the
+server. The hook uses a synthetic listener receiver and a bounded instruction
+budget. It does not yet supply the server command dispatcher, run
+`handleCommands` callbacks or render chat feedback. Command registration,
+suggestions and full client state remain unsupported by this path. The
+real-classpath test checks a synthetic mod's callback against the actual
+Minecraft method, including cancellation, ordinary command fall-through and
+exception handling.
+
 Reflection that constructs objects (`Class.getConstructor`/`getDeclaredConstructor` and
 `Constructor.newInstance`) runs the class's real constructor. That is how JamLib's
 `ConfigManager` builds a mod's config class, so Right Click Harvest's `Config` and its enums come

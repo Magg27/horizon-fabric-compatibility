@@ -3154,6 +3154,51 @@ impl Interpreter {
         }
     }
 
+    pub(crate) fn has_host_head(&self, class: &str, method: &str, descriptor: &str) -> bool {
+        self.mixin_injectors
+            .get(&(class.to_owned(), method.to_owned()))
+            .is_some_and(|injectors| {
+                injectors.iter().any(|injector| {
+                    injector.point == crate::mixin::InjectionPoint::Head
+                        && injector.target_descriptor == descriptor
+                })
+            })
+    }
+
+    pub(crate) fn dispatch_host_head(
+        &mut self,
+        class: &str,
+        method: &str,
+        descriptor: &str,
+        args: &[Value],
+        budget: u64,
+    ) -> Result<Option<Value>> {
+        let abandoned = self.abandoned_entrypoints.len();
+        let result = self.with_budget(budget, |interp| {
+            interp.run_injectors(
+                class,
+                method,
+                descriptor,
+                &crate::mixin::InjectionPoint::Head,
+                args,
+                None,
+            )
+        });
+        if let Some(exception) = self.pending_exception.take() {
+            return Err(Error::new(
+                "host mixin",
+                self.describe_exception(&exception),
+            ));
+        }
+        if self.abandoned_entrypoints.len() != abandoned {
+            return Err(Error::new(
+                "host mixin",
+                format!("{class}.{method} stopped before completion"),
+            ));
+        }
+        result
+    }
+
     /// Run the `@Inject` callbacks at `point` for `this_class`'s method, and
     /// return the value the method must answer with when one cancelled.
     ///
@@ -3233,6 +3278,9 @@ impl Interpreter {
                     injector.callback_method,
                     injector.callback_descriptor
                 );
+                if self.call_depth == 0 {
+                    return Err(error);
+                }
                 continue;
             }
             if self.pending_exception.is_some() {

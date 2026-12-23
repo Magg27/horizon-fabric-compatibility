@@ -798,3 +798,92 @@ public class Selector {
     assert_eq!(static_int(&bridge, TARGET_CLASS, WITNESS), Some(0));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn native_command_submission_runs_real_target_head_injectors() {
+    let Some(java) = java() else {
+        eprintln!("skipped: no java on PATH or in JAVA_HOME");
+        return;
+    };
+    let Some(minecraft) = hfc_runtime::discovery::minecraft_dir() else {
+        eprintln!("skipped: no Minecraft installation");
+        return;
+    };
+    let Some(client) = hfc_runtime::discovery::version_jar(&minecraft) else {
+        eprintln!("skipped: no Minecraft client jar");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("hfc-command-inject-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mixin = r#"
+package example.command;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+@Mixin(targets = "net.minecraft.client.multiplayer.ClientPacketListener")
+public class CommandMixin {
+    @Inject(method = "sendCommand", at = @At("HEAD"), cancellable = true)
+    private void intercept(String command, CallbackInfo ci) {
+        if (command.equals("local_probe")) {
+            Witness.ran++;
+            ci.cancel();
+        }
+        if (command.equals("broken_probe")) throw new IllegalStateException("probe");
+    }
+}
+"#;
+    let sources: Vec<(&str, &str)> = ANNOTATION_SOURCES
+        .iter()
+        .copied()
+        .chain([
+            ("example/command/CommandMixin.java", mixin),
+            (
+                "example/command/Witness.java",
+                "package example.command; public class Witness { public static int ran = 0; }",
+            ),
+        ])
+        .collect();
+    compile(&java, &sources, &dir, None).unwrap();
+    let jar_path = dir.join("command.jar");
+    jar(&dir.join("classes"), &jar_path, &[
+        ("fabric.mod.json", r#"{"schemaVersion":1,"id":"command_probe","version":"1.0.0","mixins":["command.mixins.json"]}"#.into()),
+        ("command.mixins.json", r#"{"package":"example.command","mixins":["CommandMixin"]}"#.into()),
+    ]).unwrap();
+    let mut bridge = FabricBridge::new();
+    bridge.add_jar(&client).unwrap();
+    if let Some(image) = jimage(&minecraft) {
+        bridge.add_jimage(&image).unwrap();
+    }
+    assert_eq!(
+        bridge.intercept_client_command("local_probe").unwrap(),
+        hfc_runtime::bridge::Flow::Continue
+    );
+    bridge.load_mod_jar(&jar_path).unwrap();
+    bridge.init().unwrap();
+    assert_eq!(
+        bridge.census_mixins().wired.len(),
+        1,
+        "{:?}",
+        bridge.census_mixins().unsupported
+    );
+    assert_eq!(
+        bridge.intercept_client_command("say hello").unwrap(),
+        hfc_runtime::bridge::Flow::Continue
+    );
+    assert_eq!(
+        bridge.intercept_client_command("local_probe").unwrap(),
+        hfc_runtime::bridge::Flow::Cancel
+    );
+    assert_eq!(
+        static_int(&bridge, "example/command/Witness", "ran"),
+        Some(1)
+    );
+    assert!(bridge.intercept_client_command("broken_probe").is_err());
+    assert_eq!(
+        bridge.intercept_client_command("say hello").unwrap(),
+        hfc_runtime::bridge::Flow::Continue
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
