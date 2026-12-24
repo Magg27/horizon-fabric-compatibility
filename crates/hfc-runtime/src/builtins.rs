@@ -6369,8 +6369,16 @@ fn dispatch_builtin_inner(
         || class_name == "org/apache/log4j/Logger"
         || class_name.contains("Logger")
     {
-        if method_name.starts_with("is") && method_name.ends_with("Enabled") {
-            return BuiltinResult::Handled(Value::Int(1));
+        if let Some(level) = method_name.strip_prefix("is").and_then(|name| name.strip_suffix("Enabled")) {
+            let enabled = match level {
+                "Trace" => log::log_enabled!(log::Level::Trace),
+                "Debug" => log::log_enabled!(log::Level::Debug),
+                "Info" => log::log_enabled!(log::Level::Info),
+                "Warn" => log::log_enabled!(log::Level::Warn),
+                "Error" | "Fatal" => log::log_enabled!(log::Level::Error),
+                _ => true,
+            };
+            return BuiltinResult::Handled(Value::from_bool(enabled));
         }
         if method_name == "getName" {
             if let Some(Some(this_id)) = args.get(0).map(|v| v.as_obj()) {
@@ -6388,7 +6396,17 @@ fn dispatch_builtin_inner(
             .and_then(|v| v.as_obj())
             .and_then(|id| heap.get_string(id))
             .unwrap_or("");
-        log::info!("[MOD] {msg}");
+        let level = match method_name {
+            "trace" => log::Level::Trace,
+            "debug" => log::Level::Debug,
+            "info" => log::Level::Info,
+            "warn" => log::Level::Warn,
+            "error" | "fatal" => log::Level::Error,
+            _ => return BuiltinResult::Handled(Value::NULL),
+        };
+        if !msg.is_empty() {
+            log::log!(level, "[MOD] {msg}");
+        }
         return BuiltinResult::Handled(Value::NULL);
     }
 

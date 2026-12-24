@@ -20,6 +20,8 @@ pub struct Vfs {
     root: Option<PathBuf>,
     files: BTreeMap<String, Vec<u8>>,
     dirs: BTreeSet<String>,
+    disk_writes: u64,
+    disk_bytes: u64,
 }
 
 /// One step of a path, owned so a symlink target can be spliced into the queue
@@ -237,6 +239,10 @@ impl Vfs {
         self.files.get(&join("", path)).cloned()
     }
 
+    pub fn disk_write_totals(&self) -> (u64, u64) {
+        (self.disk_writes, self.disk_bytes)
+    }
+
     pub fn write(&mut self, path: &str, bytes: &[u8], append: bool) -> bool {
         if self.disk() {
             let Some(real) = self.real(path) else {
@@ -245,18 +251,25 @@ impl Vfs {
             if let Some(dir) = real.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            if !append {
+            let written = if !append {
                 // A truncating write replaces the file: write a temporary
                 // sibling and rename it into place, so a crash never leaves a
                 // half-written config.
-                return hfc_core::atomic_write(&real, bytes).is_ok();
+                hfc_core::atomic_write(&real, bytes).is_ok()
+            } else {
+                use std::io::Write;
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(real)
+                    .and_then(|mut file| file.write_all(bytes))
+                    .is_ok()
+            };
+            if written {
+                self.disk_writes = self.disk_writes.saturating_add(1);
+                self.disk_bytes = self.disk_bytes.saturating_add(bytes.len() as u64);
             }
-            use std::io::Write;
-            let file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(real);
-            return file.and_then(|mut f| f.write_all(bytes)).is_ok();
+            return written;
         }
         let entry = self.files.entry(join("", path)).or_default();
         if !append {
@@ -670,6 +683,23 @@ mod tests {
         assert_eq!(fs.list("/g/c"), vec!["a.json".to_string()]);
         assert!(fs.delete("/g/c/a.json"));
         assert!(!fs.exists("/g/c/a.json"));
+    }
+
+    #[test]
+    fn write_totals_count_successful_disk_payloads_not_memory_writes() {
+        let mut fs = Vfs::default();
+        assert!(fs.write("memory.txt", b"123", false));
+        assert_eq!(fs.disk_write_totals(), (0, 0));
+        let dir = std::env::temp_dir().join(format!("hfc-vfs-write-totals-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        fs.set_root(Some(dir.clone()));
+        assert!(fs.write("config.txt", b"123", false));
+        assert!(fs.write("config.txt", b"45", true));
+        let outside = dir.with_extension("outside");
+        assert!(!fs.write(outside.to_str().unwrap(), b"123456", false));
+        assert_eq!(fs.disk_write_totals(), (2, 5));
+        assert_eq!(fs.read("config.txt"), Some(b"12345".to_vec()));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
