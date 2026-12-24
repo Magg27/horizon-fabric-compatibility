@@ -149,6 +149,7 @@ impl Interpreter {
             }
         }
         let _ = menu_id;
+        self.opened_slots = provider.as_obj().map(|id| (id, slot_values));
         Ok(Some(OpenedMenu {
             title,
             slots,

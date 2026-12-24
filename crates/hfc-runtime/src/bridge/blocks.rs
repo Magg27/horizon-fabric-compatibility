@@ -229,16 +229,12 @@ impl super::FabricBridge {
         &mut self,
         pos: [i32; 3],
         block: &str,
+        handler_class: &str,
     ) -> Option<i32> {
-        let handler = self.debug_block_entity_handler(pos, block)?;
+        let handler = self.debug_block_entity_handler(pos, block, handler_class)?;
         Some(
             self.interp
-                .execute_method(
-                    "vectorwing/farmersdelight/refabricated/inventory/ItemStackHandler",
-                    "getSlotCount",
-                    "()I",
-                    &[handler],
-                )
+                .execute_method(handler_class, "getSlotCount", "()I", &[handler])
                 .ok()?
                 .as_int(),
         )
@@ -251,11 +247,12 @@ impl super::FabricBridge {
         &mut self,
         pos: [i32; 3],
         block: &str,
+        handler_class: &str,
         slot: i32,
         item: &str,
         count: i32,
     ) {
-        let Some(handler) = self.debug_block_entity_handler(pos, block) else {
+        let Some(handler) = self.debug_block_entity_handler(pos, block, handler_class) else {
             return;
         };
         let stack = self
@@ -263,7 +260,7 @@ impl super::FabricBridge {
             .heap
             .alloc_item_stack(crate::minecraft::ItemStack::new(item, count));
         let _ = self.interp.execute_method(
-            "vectorwing/farmersdelight/refabricated/inventory/ItemStackHandler",
+            handler_class,
             "setStackInSlot",
             "(ILnet/minecraft/world/item/ItemStack;)V",
             &[handler, Value::Int(slot), Value::Object(Some(stack))],
@@ -277,13 +274,14 @@ impl super::FabricBridge {
         &mut self,
         pos: [i32; 3],
         block: &str,
+        handler_class: &str,
         slot: i32,
     ) -> Option<(String, i32)> {
-        let handler = self.debug_block_entity_handler(pos, block)?;
+        let handler = self.debug_block_entity_handler(pos, block, handler_class)?;
         let stack = self
             .interp
             .execute_method(
-                "vectorwing/farmersdelight/refabricated/inventory/ItemStackHandler",
+                handler_class,
                 "getStackInSlot",
                 "(I)Lnet/minecraft/world/item/ItemStack;",
                 &[handler, Value::Int(slot)],
@@ -298,7 +296,12 @@ impl super::FabricBridge {
 
     /// A kept block entity's own inventory object (`getInventory()`), asked
     /// through the entity's real class, for tests.
-    fn debug_block_entity_handler(&mut self, pos: [i32; 3], block: &str) -> Option<Value> {
+    fn debug_block_entity_handler(
+        &mut self,
+        pos: [i32; 3],
+        block: &str,
+        handler_class: &str,
+    ) -> Option<Value> {
         let entity = *self
             .interp
             .heap
@@ -312,7 +315,7 @@ impl super::FabricBridge {
             .execute_method(
                 &class,
                 "getInventory",
-                "()Lvectorwing/farmersdelight/refabricated/inventory/ItemStackHandler;",
+                &format!("()L{handler_class};"),
                 &[Value::Object(Some(entity))],
             )
             .ok()
@@ -1296,38 +1299,16 @@ impl super::FabricBridge {
             .heap
             .kept_block_entities()
             .get(&(pos, block_id.to_string()))?;
-        let class = match self.interp.heap.get(entity) {
-            Some(JavaObject::Instance { class_name, .. }) => class_name.clone(),
-            _ => return None,
-        };
-        // The menu's slots read a `Container` the entity answers; a mod's own
-        // inventory (`ItemStackHandler`) is read through the entity's own
-        // accessor, which `read_mod_container` asked when the host declared it.
-        let container = self
+        let value = self.opened_menu_slot(entity, slot)?;
+        let stack = self
             .interp
             .execute_method(
-                &class,
-                "getInventory",
-                "()Lvectorwing/farmersdelight/refabricated/inventory/ItemStackHandler;",
-                &[Value::Object(Some(entity))],
-            )
-            .ok()
-            .filter(|value| !value.is_null());
-        let stack = match container {
-            Some(handler) => self.interp.execute_method(
-                "vectorwing/farmersdelight/refabricated/inventory/ItemStackHandler",
-                "getStackInSlot",
-                "(I)Lnet/minecraft/world/item/ItemStack;",
-                &[handler, Value::Int(slot as i32)],
-            ),
-            None => self.interp.execute_method(
-                "net/minecraft/world/Container",
+                "net/minecraft/world/inventory/Slot",
                 "getItem",
-                "(I)Lnet/minecraft/world/item/ItemStack;",
-                &[Value::Object(Some(entity)), Value::Int(slot as i32)],
-            ),
-        }
-        .ok()?;
+                "()Lnet/minecraft/world/item/ItemStack;",
+                &[value],
+            )
+            .ok()?;
         let stack = self
             .interp
             .heap
@@ -1354,44 +1335,31 @@ impl super::FabricBridge {
         else {
             return false;
         };
-        let class = match self.interp.heap.get(entity) {
-            Some(JavaObject::Instance { class_name, .. }) => class_name.clone(),
-            _ => return false,
+        let Some(value) = self.opened_menu_slot(entity, slot) else {
+            return false;
         };
-        let stack = stack
-            .map(|(item, count)| {
-                Value::Object(Some(
-                    self.interp
-                        .heap
-                        .alloc_item_stack(crate::minecraft::ItemStack::new(item, count)),
-                ))
-            })
-            .unwrap_or(Value::NULL);
-        let handler = self
-            .interp
+        let (item, count) = stack.unwrap_or(("minecraft:air", 0));
+        let stack = Value::Object(Some(
+            self.interp
+                .heap
+                .alloc_item_stack(crate::minecraft::ItemStack::new(item, count)),
+        ));
+        self.interp
             .execute_method(
-                &class,
-                "getInventory",
-                "()Lvectorwing/farmersdelight/refabricated/inventory/ItemStackHandler;",
-                &[Value::Object(Some(entity))],
+                "net/minecraft/world/inventory/Slot",
+                "set",
+                "(Lnet/minecraft/world/item/ItemStack;)V",
+                &[value, stack],
             )
-            .ok()
-            .filter(|value| !value.is_null());
-        let result = match handler {
-            Some(handler) => self.interp.execute_method(
-                "vectorwing/farmersdelight/refabricated/inventory/ItemStackHandler",
-                "setStackInSlot",
-                "(ILnet/minecraft/world/item/ItemStack;)V",
-                &[handler, Value::Int(slot as i32), stack],
-            ),
-            None => self.interp.execute_method(
-                "net/minecraft/world/Container",
-                "setItem",
-                "(ILnet/minecraft/world/item/ItemStack;)V",
-                &[Value::Object(Some(entity)), Value::Int(slot as i32), stack],
-            ),
-        };
-        result.is_ok()
+            .is_ok()
+    }
+
+    fn opened_menu_slot(&self, entity: usize, slot: usize) -> Option<Value> {
+        let (provider, slots) = self.interp.opened_slots.as_ref()?;
+        if *provider != entity {
+            return None;
+        }
+        slots.get(slot).filter(|slot| !slot.is_null()).cloned()
     }
 
     /// Every kept block entity whose block declares a ticker: run its tick
@@ -1504,5 +1472,90 @@ impl super::FabricBridge {
             );
         }
         effects
+    }
+}
+
+#[cfg(test)]
+mod menu_slot_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the real Minecraft 26.3 and Java 25 classpath"]
+    fn host_slot_uses_the_actual_menu_slot_index() {
+        let mut bridge = crate::discovery::bridge_with_vanilla().expect("Minecraft classpath");
+        let container_class = "net/minecraft/world/SimpleContainer";
+        let slot_class = "net/minecraft/world/inventory/Slot";
+        let container = Value::Object(Some(bridge.interp.alloc_uninitialized(container_class)));
+        bridge
+            .interp
+            .execute_method(
+                container_class,
+                "<init>",
+                "(I)V",
+                &[container.clone(), Value::Int(2)],
+            )
+            .unwrap();
+        let slot = Value::Object(Some(bridge.interp.alloc_uninitialized(slot_class)));
+        bridge
+            .interp
+            .execute_method(
+                slot_class,
+                "<init>",
+                "(Lnet/minecraft/world/Container;III)V",
+                &[
+                    slot.clone(),
+                    container.clone(),
+                    Value::Int(1),
+                    Value::Int(0),
+                    Value::Int(0),
+                ],
+            )
+            .unwrap();
+        let entity = container.as_obj().unwrap();
+        bridge
+            .interp
+            .heap
+            .block_entities
+            .insert(([1, 2, 3], "example:container".into()), entity);
+        bridge.interp.opened_slots = Some((entity, vec![slot]));
+        assert!(bridge.set_menu_slot(
+            [1, 2, 3],
+            "example:container",
+            0,
+            Some(("minecraft:beef", 2))
+        ));
+        assert_eq!(
+            bridge.menu_slot([1, 2, 3], "example:container", 0),
+            Some(("minecraft:beef".into(), 2))
+        );
+        let untouched = bridge
+            .interp
+            .execute_method(
+                container_class,
+                "getItem",
+                "(I)Lnet/minecraft/world/item/ItemStack;",
+                &[container, Value::Int(0)],
+            )
+            .unwrap();
+        assert!(
+            bridge
+                .interp
+                .execute_method(
+                    "net/minecraft/world/item/ItemStack",
+                    "isEmpty",
+                    "()Z",
+                    &[untouched]
+                )
+                .unwrap()
+                .as_bool()
+        );
+        assert!(!bridge.set_menu_slot(
+            [1, 2, 3],
+            "example:container",
+            1,
+            Some(("minecraft:beef", 1))
+        ));
+        assert!(bridge.set_menu_slot([1, 2, 3], "example:container", 0, None));
+        assert_eq!(bridge.menu_slot([1, 2, 3], "example:container", 0), None);
     }
 }

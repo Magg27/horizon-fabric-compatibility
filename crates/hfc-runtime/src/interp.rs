@@ -228,6 +228,7 @@ pub struct Interpreter {
     pub injection_depth: usize,
     /// Widget heap ids added by the running menu injectors.
     pub menu_contributions: Vec<usize>,
+    pub(crate) opened_slots: Option<(usize, Vec<Value>)>,
     /// `@Accessor` / `@Invoker` mixin methods by (interface, name, descriptor):
     /// a call naming the interface is performed on the class it is mixed into.
     pub mixin_accessors: HashMap<(String, String, String), crate::mixin::MixinAccessor>,
@@ -294,6 +295,7 @@ impl Interpreter {
             menu_injection: false,
             injection_depth: 0,
             menu_contributions: Vec::new(),
+            opened_slots: None,
             mixin_accessors: HashMap::new(),
             mixin_interfaces: HashMap::new(),
             mixin_interface_methods: HashMap::new(),
@@ -338,6 +340,7 @@ impl Interpreter {
             menu_injection: false,
             injection_depth: 0,
             menu_contributions: Vec::new(),
+            opened_slots: None,
             mixin_accessors: HashMap::new(),
             mixin_interfaces: HashMap::new(),
             mixin_interface_methods: HashMap::new(),

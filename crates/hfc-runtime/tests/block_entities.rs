@@ -14,6 +14,7 @@ use hfc_runtime::minecraft::GuiDraw;
 use hfc_runtime::value::Value;
 use std::path::PathBuf;
 
+const HANDLER: &str = "vectorwing/farmersdelight/refabricated/inventory/ItemStackHandler";
 const POT: &str = "farmersdelight:cooking_pot";
 #[allow(dead_code)]
 const POT_STATE: &str = "facing=north,support=none,waterlogged=false";
@@ -156,22 +157,22 @@ fn a_blocks_new_block_entity_is_the_mods_own_object_and_keeps_its_contents() {
 
     // The entity's own inventory keeps a stack, through its own methods.
     // javap of `createHandler`: `new ItemStackHandler(9)`.
-    let slots = bridge.debug_block_entity_inventory_slots([4, 1, 4], POT);
+    let slots = bridge.debug_block_entity_inventory_slots([4, 1, 4], POT, HANDLER);
     assert_eq!(
         slots,
         Some(9),
         "CookingPotBlockEntity's inventory is 9 slots"
     );
-    bridge.debug_set_block_entity_inventory([4, 1, 4], POT, 0, "minecraft:beef", 2);
+    bridge.debug_set_block_entity_inventory([4, 1, 4], POT, HANDLER, 0, "minecraft:beef", 2);
     assert_eq!(
-        bridge.debug_block_entity_inventory([4, 1, 4], POT, 0),
+        bridge.debug_block_entity_inventory([4, 1, 4], POT, HANDLER, 0),
         Some(("minecraft:beef".into(), 2))
     );
 
     // A second `ensure` keeps the one object: its contents are still there.
     assert!(bridge.ensure_block_entity(&world, [4, 1, 4], POT));
     assert_eq!(
-        bridge.debug_block_entity_inventory([4, 1, 4], POT, 0),
+        bridge.debug_block_entity_inventory([4, 1, 4], POT, HANDLER, 0),
         Some(("minecraft:beef".into(), 2))
     );
 }
@@ -586,7 +587,7 @@ fn a_menu_click_reaches_the_pots_own_inventory() {
     let written = bridge.sync_menu_items([4, 1, 4], POT, &[Some(("minecraft:beef".into(), 2))]);
     assert_eq!(written, 1, "the menu's first slot was not written");
     assert_eq!(
-        bridge.debug_block_entity_inventory([4, 1, 4], POT, 0),
+        bridge.debug_block_entity_inventory([4, 1, 4], POT, HANDLER, 0),
         Some(("minecraft:beef".into(), 2))
     );
 }
@@ -808,7 +809,7 @@ fn a_left_click_picks_the_pots_slot_up() {
         "the left click did not pick the stack up"
     );
     assert_eq!(
-        bridge.debug_block_entity_inventory([4, 1, 4], POT, 0),
+        bridge.debug_block_entity_inventory([4, 1, 4], POT, HANDLER, 0),
         None,
         "the pot's own inventory still holds the stack the click took"
     );
