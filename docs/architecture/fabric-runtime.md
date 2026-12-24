@@ -1293,5 +1293,17 @@ and [the team ordering handoff](../handoff/player-list-team-order.md).
 With HFC_PROFILE_FRAME enabled, the host reports elapsed time from opening
 to the first accepted draw list and counts empty results; the native fallback
 is not suppressed just to hide the initial callback delay.
+The interpreter reuses cleared operand-stack and local-slot buffers at each
+interpreted frame depth, retaining only buffers with at most 1024 slots.
+Invocation arguments borrow the caller's contiguous operand slots; a direct
+concrete method lookup avoids allocating a hierarchy traversal when its
+first candidate has a body. The same builtin, virtual dispatch, mixin and
+exception paths still run. No Java objects are retained by the frame buffers.
+
+The cached display list indexes unique downloaded face textures at extraction,
+so replay does not scan every draw to keep those texture slots resident.
+Geometry dependency collection uses hashed keys; the existing atlas invalidation
+checks still apply. The opt-in frame profile separates skin residency, geometry
+validation and vertex copying. See [the invocation and replay handoff](../handoff/player-list-invocation-replay.md).
 The optional `HFC_SOLO_TAB=1` with the above flag lets the key show a
 solo list without an objective. Hidden HUD and inactive key rules still apply.
