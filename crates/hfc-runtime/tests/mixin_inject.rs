@@ -943,8 +943,15 @@ public class ClickMixin {
     };
     assert!(bridge.render_player_list(&frame).unwrap().is_none());
     frame.players.push(ListedPlayer {
-        uuid: 42, name: "Example".into(), latency: 33, game_mode: 0, list_order: 0,
-        show_hat: true, skin: String::new(), display: None,
+        uuid: 42,
+        name: "Example".into(),
+        latency: 33,
+        game_mode: 0,
+        list_order: 0,
+        team: None,
+        show_hat: true,
+        skin: String::new(),
+        display: None,
     });
     assert_eq!(bridge.render_player_list(&frame).unwrap().unwrap(), vec![
         hfc_runtime::minecraft::GuiDraw::Fill { x1: 7, y1: 2, x2: 640, y2: 33, color: -1 }

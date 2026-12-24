@@ -24,6 +24,7 @@ fn main() {
     let asynchronous = std::env::var_os("HFC_BENCH_ASYNC").is_some();
     let rich = std::env::var_os("HFC_BENCH_RICH").is_some();
     let reverse = std::env::var_os("HFC_BENCH_REVERSE").is_some();
+    let teams = std::env::var_os("HFC_BENCH_TEAMS").is_some();
     let continuous = std::env::var_os("HFC_BENCH_CONTINUOUS").is_some();
     let reopen = std::env::var_os("HFC_BENCH_REOPEN").is_some();
     for count in [1, 80, 300, 600] {
@@ -34,7 +35,7 @@ fn main() {
             bridge.lock().unwrap().client_tick();
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        let frame = PlayerListFrame {
+        let mut frame = PlayerListFrame {
             width: 960,
             height: 540,
             online: true,
@@ -47,7 +48,8 @@ fn main() {
                 name: format!("Player{i:04}"),
                 latency: i % 200,
                 game_mode: 0,
-                list_order: i,
+                list_order: if teams { 0 } else { i },
+                team: teams.then(|| format!("group_{}", i % 4)),
                 show_hat: true,
                 skin: "minecraft:entity/player/wide/steve".into(),
                 display: Some(if rich {
@@ -55,6 +57,16 @@ fn main() {
                 } else { serde_json::json!(format!("Player{i:04}")) }),
             }}).collect(),
         };
+        if std::env::var_os("HFC_BENCH_ORDERED").is_some() {
+            frame.players.sort_by_key(|p| {
+                (
+                    p.list_order.wrapping_neg(),
+                    p.game_mode == 3,
+                    p.team.clone().unwrap_or_default(),
+                    p.name.to_ascii_lowercase(),
+                )
+            });
+        }
         let before = bridge.lock().unwrap().interp.heap.fs.disk_write_totals();
         for run in 0..3 {
             if reopen && run != 0 {
@@ -94,6 +106,32 @@ fn main() {
             let names = draws.iter().filter(|d| matches!(d, hfc_runtime::minecraft::GuiDraw::Text { text, .. } if text.contains("Player"))).count();
             println!("  player-name draws: {names}");
             assert_eq!(names, count as usize, "player list dropped rows");
+            if teams {
+                let actual: Vec<_> = draws
+                    .iter()
+                    .filter_map(|draw| match draw {
+                        hfc_runtime::minecraft::GuiDraw::Text { text, .. }
+                            if text.starts_with("Player") =>
+                        {
+                            Some(text.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let mut expected: Vec<_> = (0..count).collect();
+                expected.sort_by_key(|n| (n % 4, *n));
+                let expected: Vec<_> = expected
+                    .into_iter()
+                    .map(|n| format!("Player{n:04}"))
+                    .collect();
+                for (actual, expected) in actual.iter().zip(&expected) {
+                    assert!(
+                        actual.starts_with(expected),
+                        "incorrect team order: {actual} versus {expected}"
+                    );
+                }
+                assert_eq!(actual.len(), expected.len());
+            }
             if rich {
                 let payloads: Vec<_> = draws
                     .iter()

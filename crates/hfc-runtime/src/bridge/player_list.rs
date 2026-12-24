@@ -11,6 +11,7 @@ pub struct ListedPlayer {
     pub latency: i32,
     pub game_mode: i32,
     pub list_order: i32,
+    pub team: Option<String>,
     pub show_hat: bool,
     pub skin: String,
     pub display: Option<serde_json::Value>,
@@ -29,6 +30,7 @@ pub(super) struct PlayerListState {
     visible: bool,
     players: HashMap<u128, (ListedPlayer, Value)>,
     connection: Option<(Value, Value)>,
+    memberships: HashMap<String, String>,
     header: Option<(serde_json::Value, Value)>,
     footer: Option<(serde_json::Value, Value)>,
 }
@@ -176,6 +178,65 @@ impl FabricBridge {
             }
         }
     }
+    fn sync_tab_teams(
+        &mut self,
+        state: &mut PlayerListState,
+        board: &Value,
+        frame: &PlayerListFrame,
+    ) -> Result<()> {
+        const BOARD: &str = "net/minecraft/world/scores/Scoreboard";
+        let memberships: HashMap<_, _> = frame
+            .players
+            .iter()
+            .filter_map(|p| p.team.as_ref().map(|team| (p.name.as_str(), team.as_str())))
+            .collect();
+        let removed: Vec<_> = state
+            .memberships
+            .iter()
+            .filter(|(name, team)| memberships.get(name.as_str()).copied() != Some(team.as_str()))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in removed {
+            let value = Value::Object(Some(self.interp.heap.alloc_string(&name)));
+            self.interp.execute_method(
+                BOARD,
+                "removePlayerFromTeam",
+                "(Ljava/lang/String;)Z",
+                &[board.clone(), value],
+            )?;
+            state.memberships.remove(&name);
+        }
+        for (name, team) in memberships {
+            if state.memberships.get(name).is_some_and(|old| old == team) {
+                continue;
+            }
+            let team_name = Value::Object(Some(self.interp.heap.alloc_string(team)));
+            let mut value = self.interp.execute_method(
+                BOARD,
+                "getPlayerTeam",
+                "(Ljava/lang/String;)Lnet/minecraft/world/scores/PlayerTeam;",
+                &[board.clone(), team_name.clone()],
+            )?;
+            if value.is_null() {
+                value = self.interp.execute_method(
+                    BOARD,
+                    "addPlayerTeam",
+                    "(Ljava/lang/String;)Lnet/minecraft/world/scores/PlayerTeam;",
+                    &[board.clone(), team_name],
+                )?;
+            }
+            let player_name = Value::Object(Some(self.interp.heap.alloc_string(name)));
+            self.interp.execute_method(
+                BOARD,
+                "addPlayerToTeam",
+                "(Ljava/lang/String;Lnet/minecraft/world/scores/PlayerTeam;)Z",
+                &[board.clone(), player_name, value],
+            )?;
+            state.memberships.insert(name.to_owned(), team.to_owned());
+        }
+        Ok(())
+    }
+
     pub fn render_player_list(&mut self, frame: &PlayerListFrame) -> Result<Option<Vec<GuiDraw>>> {
         if !self.has_player_list_hook() {
             return Ok(None);
@@ -294,7 +355,9 @@ impl FabricBridge {
             state.connection = Some((connection.clone(), board.clone()));
             (connection, board)
         };
+        let teams = self.sync_tab_teams(&mut state, &board, frame);
         self.tab_state = state;
+        teams?;
         self.set_player_list_visible(true)?;
         let graphics = self
             .interp
@@ -358,6 +421,7 @@ mod tests {
             latency: 5,
             game_mode: 0,
             list_order: 1,
+            team: None,
             show_hat: true,
             skin: "minecraft:entity/player/wide/steve".into(),
             display: Some(serde_json::json!({"text":"Player","bold":true})),

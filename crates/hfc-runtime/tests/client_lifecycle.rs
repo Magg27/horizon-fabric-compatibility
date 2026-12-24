@@ -42,24 +42,60 @@ fn real_client_commands_menu_and_held_player_list() {
         online: true,
         header: Some(serde_json::json!("Initial header")),
         footer: Some(serde_json::json!("Initial footer")),
-        players: (0..80).map(|i| ListedPlayer {
-            uuid: i as u128 + 1,
-            name: format!("Player{i:04}"),
-            latency: i,
-            game_mode: 0,
-            list_order: i,
-            show_hat: true,
-            skin: "minecraft:entity/player/wide/steve".into(),
-            display: Some(serde_json::json!({"text":format!("Player{i:04}"),"color":"#55ff55"})),
-        }).collect(),
+        players: (0..80)
+            .rev()
+            .map(|i| ListedPlayer {
+                uuid: i as u128 + 1,
+                name: format!("Player{i:04}"),
+                latency: i,
+                game_mode: 0,
+                list_order: 0,
+                team: Some(if i % 2 == 0 { "02_second" } else { "01_first" }.into()),
+                show_hat: true,
+                skin: "minecraft:entity/player/wide/steve".into(),
+                display: Some(
+                    serde_json::json!({"text":format!("Player{i:04}"),"color":"#55ff55"}),
+                ),
+            })
+            .collect(),
     };
     let contains = |draws: &[GuiDraw], name: &str| draws.iter().any(|draw| matches!(draw, GuiDraw::Text { text, .. } if text.contains(name)));
     let first = bridge.render_player_list(&frame).unwrap().unwrap();
     assert!(contains(&first, "Player0000"));
+    let names: Vec<_> = first
+        .iter()
+        .filter_map(|draw| match draw {
+            GuiDraw::Text { text, .. } if text.starts_with("Player") => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        names,
+        (0..80)
+            .filter(|i| i % 2 == 1)
+            .chain((0..80).filter(|i| i % 2 == 0))
+            .map(|i| format!("Player{i:04}"))
+            .collect::<Vec<_>>()
+    );
     assert!(contains(&first, "Initial header"));
     assert!(contains(&first, "Initial footer"));
-    frame.players[0].name = "ChangedName".into();
-    frame.players[0].display = Some(serde_json::json!({"text":"ChangedName","color":"#ff5555"}));
+    frame.players[79].name = "ChangedName".into();
+    frame.players[79].display = Some(serde_json::json!({"text":"ChangedName","color":"#ff5555"}));
+    frame.players[79].team = Some("01_first".into());
+    frame.players[78].team = Some("02_second".into());
+    frame.players[77].team = None;
+    frame.players[0].list_order = 5;
+    frame.players[1].game_mode = 3;
+    let mut expected = frame.players.clone();
+    expected.sort_by_key(|p| {
+        (
+            std::cmp::Reverse(p.list_order),
+            p.game_mode == 3,
+            p.team.clone().unwrap_or_default(),
+            p.name.to_ascii_lowercase(),
+        )
+    });
+    let expected: Vec<_> = expected.into_iter().map(|p| p.name).collect();
     frame.header = Some(serde_json::json!("Changed header"));
     frame.footer = Some(serde_json::json!("Changed footer"));
     for _ in 0..5 {
@@ -78,6 +114,16 @@ fn real_client_commands_menu_and_held_player_list() {
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
     };
+    let names: Vec<_> = updated
+        .iter()
+        .filter_map(|draw| match draw {
+            GuiDraw::Text { text, .. } if text.starts_with("Player") || text == "ChangedName" => {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, expected);
     assert!(contains(&updated, "ChangedName"));
     assert!(!contains(&updated, "Player0000"));
     assert!(contains(&updated, "Changed header"));
