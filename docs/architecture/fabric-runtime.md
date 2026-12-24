@@ -1265,8 +1265,21 @@ between snapshots, with only the listed-player collection. Host visibility
 changes also dispatch the corresponding HEAD injections.
 It does not mirror teams, score data or full player skin objects.
 
-Draws are replayed between extractions. A held overlay refreshes after at least 250 ms, with the delay extended to four times the last extraction duration for expensive callbacks. Opening and resizing trigger immediate extraction.
+Draws are replayed between extractions. A worker receives an owned snapshot
+and holds the existing bridge mutex for the interpreted callback; no Java
+heap objects are shared concurrently with the game. The frame thread polls
+one outstanding job without waiting and uses the last completed display list
+for the same dimensions and font settings, or the native list while waiting
+for the first result. A held overlay refreshes after 250 ms from completion,
+subject to deferred client ticks catching up. Closing discards in-flight
+results and queues the visibility change before another extraction; a world
+reset joins the job and clears the overlay state.
+
 Host font metrics and formatted components are shared with the GUI drawing
-bridge. Large lists can still stall on opening and allocations remain on the
-interpreter heap. See [the measured profile](../handoff/gui-player-list-profile.md). The optional `HFC_SOLO_TAB=1` with the above flag lets the key show a
+bridge. Client ticks missed while the mutex is held are deferred, not dropped,
+and drained in batches of up to four. Synchronous interaction and world
+callbacks can still wait for the bridge, and replay and snapshot gathering
+remain on the frame thread. Other interpreter allocations remain on the heap.
+See [the asynchronous extraction measurements](../handoff/async-player-list.md).
+The optional `HFC_SOLO_TAB=1` with the above flag lets the key show a
 solo list without an objective. Hidden HUD and inactive key rules still apply.
