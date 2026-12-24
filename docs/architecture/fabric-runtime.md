@@ -1273,8 +1273,13 @@ Draws are replayed between extractions. A worker receives an owned snapshot
 and holds the existing bridge mutex for the interpreted callback; no Java
 heap objects are shared concurrently with the game. The frame thread polls
 one outstanding job without waiting and uses the last completed display list
-for the same dimensions and font settings, or the native list while waiting
-for the first accepted result. A held overlay refreshes after 250 ms from
+for the same dimensions and font settings. When a registered player-list HEAD
+hook has a pending first extraction, the host defers native presentation for
+at most 750 ms without blocking the frame thread. The actual result determines
+whether to draw mod output or the native list; empty results and worker failures
+restore native presentation immediately. Without a registered hook the native
+list is immediate. Pending first extraction does not rebuild the native roster
+on every frame. A held overlay refreshes after 250 ms from
 completion. The first empty result can retry after 50 ms, but later empty
 results retain the usual cadence. A refresh can process up to four deferred
 client ticks in the same worker job rather than waiting for a separate job.
@@ -1291,8 +1296,14 @@ See [the asynchronous extraction measurements](../handoff/async-player-list.md),
 [the frame profiling handoff](../handoff/live-player-list-frame-profile.md),
 and [the team ordering handoff](../handoff/player-list-team-order.md).
 With HFC_PROFILE_FRAME enabled, the host reports elapsed time from opening
-to the first accepted draw list and counts empty results; the native fallback
-is not suppressed just to hide the initial callback delay.
+to the first accepted draw list, counts empty results, and counts frames that
+defer the native list while the registered hook's first result is pending
+(`tab_native_deferred`). The 750 ms fallback bounds the effect of slow or
+failing hooks; it does not assume that a registered hook cancels rendering.
+The supplied live trace recorded six accepted first draws (153–398 ms,
+median 161 ms); the deadline covers those observations without indefinitely
+holding native presentation. This changes the initial presentation, not the
+interpreter's measured extraction cost.
 The interpreter reuses cleared operand-stack and local-slot buffers at each
 interpreted frame depth, retaining only buffers with at most 1024 slots.
 Invocation arguments borrow the caller's contiguous operand slots; a direct
