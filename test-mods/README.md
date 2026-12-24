@@ -27,3 +27,17 @@ cargo test -p hfc-runtime
 
 Do not add these files to Git. If a test needs a new jar, add the filename and its exact
 source/version here, and keep the test's assertions about real behavior rather than a stub.
+
+
+The optional real client lifecycle test uses the unmodified Tabbuso
+1.3.0-test.31 Fabric build for Minecraft 26.3 from
+[the Tabbuso repository](https://github.com/Magg27/Tabbuso). Supply the jar
+and a matching local Minecraft installation explicitly:
+
+```sh
+HFC_LIFECYCLE_MOD_JAR=/path/to/Tabbuso-1.3.0-test.31.jar \
+  cargo test -p hfc-runtime --test client_lifecycle -- --ignored
+```
+
+Without the fixture this test is explicitly ignored; opting in without a
+readable jar or matching classpath fails.

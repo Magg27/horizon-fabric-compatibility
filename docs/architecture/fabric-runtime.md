@@ -1284,8 +1284,12 @@ completion. The first empty result can retry after 50 ms, but later empty
 results retain the usual cadence. A refresh can process up to four deferred
 client ticks in the same worker job rather than waiting for a separate job.
 The worker does not invoke the overlay while the tab is closed. Closing discards in-flight
-results and queues the visibility change before another extraction; a world
-reset joins the job and clears the overlay state.
+results and queues the visibility change before another extraction. A completed
+nonempty display list may be retained for 30 seconds and replayed on reopening
+with matching dimensions and font epoch, for at most 750 ms while fresh
+extraction is pending. Reopening always schedules a new extraction after the
+visibility callback; empty output and errors replace or discard cached output.
+A world reset joins the job and clears the overlay state.
 
 Host font metrics and formatted components are shared with the GUI drawing
 bridge. Client ticks missed while the mutex is held are deferred, not dropped,
@@ -1339,3 +1343,25 @@ reopen benchmark after the typed face change measured median extraction
 of 33.52, 71.32 and 165.28 ms at 80, 300 and 600 players respectively
 (three runs each, rich ordered team roster). These are extraction times,
 not end-to-end frame rates; live GPU validation remains necessary.
+
+
+### Client command completion
+
+On receipt of a server command tree, the host projects the server's root
+literal names into a real Brigadier dispatcher. The runtime invokes verified
+`ClientPacketListener.handleCommands` RETURN callbacks with the dispatcher
+installed on the listener. It runs the mod's real registration bytecode and
+exports literal paths (including subcommands) to the host suggestion tree.
+Existing executable server nodes are preserved; the existing command submission
+hook still owns command interception. This is a literal-only projection, not
+a complete Java command packet or Fabric API client-command implementation.
+Callbacks reading the unprojected packet argument are explicitly rejected;
+argument nodes, custom providers, redirects and dispatcher callback execution
+are not projected. Server completion remains unchanged.
+
+The supplied live profile after compact face caching recorded 19 accepted
+first draws (131–398 ms, median 142.8 ms), with average skin residency of
+0.052 ms per sampled replay. The brief same-world warm replay removes the
+necessity to wait for another extraction on recent reopenings; fresh callback
+latency is unchanged and live testing is still required. The opt-in frame profile
+logs `HFC tab warm replay` separately from the first fresh result.

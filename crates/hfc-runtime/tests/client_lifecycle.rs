@@ -5,11 +5,10 @@ use hfc_runtime::{
 };
 
 #[test]
+#[ignore = "requires the unmodified 26.3 Tabbuso fixture and Minecraft classpath"]
 fn real_client_commands_menu_and_held_player_list() {
-    let Some(jar) = std::env::var_os("HFC_LIFECYCLE_MOD_JAR") else {
-        eprintln!("Set HFC_LIFECYCLE_MOD_JAR to the unmodified Tabbuso 26.3 test fixture");
-        return;
-    };
+    let jar = std::env::var_os("HFC_LIFECYCLE_MOD_JAR")
+        .expect("Set HFC_LIFECYCLE_MOD_JAR to the unmodified Tabbuso 26.3 test fixture");
     let mut bridge = bridge_with_vanilla().expect("matching Minecraft installation");
     bridge.load_mod_jar(std::path::PathBuf::from(jar)).unwrap();
     let dir = std::env::temp_dir().join(format!("hfc-client-lifecycle-{}", std::process::id()));
@@ -23,9 +22,38 @@ fn real_client_commands_menu_and_held_player_list() {
     for _ in 0..5 {
         bridge.client_tick();
     }
-    assert_eq!(bridge.intercept_client_command("tabbuso").unwrap(), Flow::Cancel);
-    assert!(bridge.take_client_chat().iter().any(|(component, _)| component.to_string().contains("Tabbuso")));
-    assert_eq!(bridge.intercept_run_command_click("/tabbuso config", false).unwrap(), Flow::Cancel);
+    let registered = bridge
+        .register_client_command_literals(&["help".into()])
+        .unwrap();
+    assert!(
+        registered
+            .iter()
+            .any(|literal| literal.path == ["tabbuso"] && literal.executable),
+        "{registered:?}"
+    );
+    assert!(
+        registered
+            .iter()
+            .any(|literal| literal.path == ["tabbuso", "config"] && literal.executable),
+        "{registered:?}"
+    );
+    assert!(!registered.iter().any(|literal| literal.path == ["help"]));
+    assert_eq!(
+        bridge.intercept_client_command("tabbuso").unwrap(),
+        Flow::Cancel
+    );
+    assert!(
+        bridge
+            .take_client_chat()
+            .iter()
+            .any(|(component, _)| component.to_string().contains("Tabbuso"))
+    );
+    assert_eq!(
+        bridge
+            .intercept_run_command_click("/tabbuso config", false)
+            .unwrap(),
+        Flow::Cancel
+    );
     bridge.client_tick();
     assert!(bridge.current_screen().is_some());
     assert!(!bridge.render_screen(640, 360, 0.).unwrap().unwrap().is_empty());

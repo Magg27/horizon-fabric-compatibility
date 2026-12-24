@@ -3363,6 +3363,54 @@ impl Interpreter {
         args: &[Value],
         budget: u64,
     ) -> Result<Option<Value>> {
+        self.dispatch_host_injectors(
+            class,
+            method,
+            descriptor,
+            args,
+            budget,
+            crate::mixin::InjectionPoint::Head,
+        )
+    }
+
+    pub(crate) fn has_host_tail(&self, class: &str, method: &str, descriptor: &str) -> bool {
+        self.mixin_injectors
+            .get(&(class.to_owned(), method.to_owned()))
+            .is_some_and(|injectors| {
+                injectors.iter().any(|injector| {
+                    injector.point == crate::mixin::InjectionPoint::Tail
+                        && injector.target_descriptor == descriptor
+                })
+            })
+    }
+
+    pub(crate) fn dispatch_host_tail(
+        &mut self,
+        class: &str,
+        method: &str,
+        descriptor: &str,
+        args: &[Value],
+        budget: u64,
+    ) -> Result<Option<Value>> {
+        self.dispatch_host_injectors(
+            class,
+            method,
+            descriptor,
+            args,
+            budget,
+            crate::mixin::InjectionPoint::Tail,
+        )
+    }
+
+    fn dispatch_host_injectors(
+        &mut self,
+        class: &str,
+        method: &str,
+        descriptor: &str,
+        args: &[Value],
+        budget: u64,
+        point: crate::mixin::InjectionPoint,
+    ) -> Result<Option<Value>> {
         let abandoned = self.abandoned_entrypoints.len();
         let unresolved = self.unresolved_calls;
         let result = self.with_budget(budget, |interp| {
@@ -3370,9 +3418,9 @@ impl Interpreter {
                 class,
                 method,
                 descriptor,
-                &crate::mixin::InjectionPoint::Head,
+                &point,
                 args,
-                None,
+                (point == crate::mixin::InjectionPoint::Tail).then_some(&Value::NULL),
             )
         });
         if self.unresolved_calls != unresolved {

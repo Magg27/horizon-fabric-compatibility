@@ -324,6 +324,7 @@ impl Default for FabricBridge {
 
 pub(crate) mod blocks;
 mod commands;
+pub use commands::ClientCommandLiteral;
 mod events;
 pub(crate) mod items;
 mod menu;
