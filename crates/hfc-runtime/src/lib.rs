@@ -24,6 +24,7 @@ pub mod num_builtins;
 pub mod place_builtins;
 pub mod reflect;
 pub mod registry;
+pub mod snapshot;
 pub mod text_io;
 pub mod use_builtins;
 mod uuid_builtins;

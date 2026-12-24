@@ -66,11 +66,27 @@ fn real_client_commands_menu_and_held_player_list() {
         std::thread::sleep(std::time::Duration::from_millis(50));
         bridge.client_tick();
     }
-    let updated = bridge.render_player_list(&frame).unwrap().unwrap();
+    let bridge = std::sync::Arc::new(std::sync::Mutex::new(bridge));
+    let mut job = hfc_runtime::snapshot::SnapshotJob::default();
+    let worker_bridge = bridge.clone();
+    assert!(job.start(move || worker_bridge.lock().unwrap().render_player_list(&frame).unwrap().unwrap()).unwrap());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let updated = loop {
+        assert!(std::time::Instant::now() < deadline);
+        if let Some(result) = job.poll() {
+            break result.unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
     assert!(contains(&updated, "ChangedName"));
     assert!(!contains(&updated, "Player0000"));
     assert!(contains(&updated, "Changed header"));
     assert!(contains(&updated, "Changed footer"));
+    let mut bridge = bridge.lock().unwrap();
     bridge.set_player_list_visible(false).unwrap();
+    assert_eq!(bridge.intercept_client_command("tabbuso config").unwrap(), Flow::Cancel);
+    bridge.client_tick();
+    assert!(bridge.current_screen().is_some());
+    assert!(!bridge.render_screen(640, 360, 0.).unwrap().unwrap().is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }

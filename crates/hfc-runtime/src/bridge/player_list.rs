@@ -324,8 +324,8 @@ impl FabricBridge {
         let draws = self
             .interp
             .heap
-            .get_native::<GuiGraphics>(graphics)
-            .map(|g| g.draws.clone())
+            .get_native_mut::<GuiGraphics>(graphics)
+            .map(|g| std::mem::take(&mut g.draws))
             .unwrap_or_default();
         if std::env::var_os("HFC_PROFILE_PLAYER_LIST").is_some() {
             eprintln!(
