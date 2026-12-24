@@ -929,9 +929,15 @@ public class ClickMixin {
         ("/local_probe", true, hfc_runtime::bridge::Flow::Continue),
         ("/local_probe", false, hfc_runtime::bridge::Flow::Cancel),
     ] {
-        assert_eq!(bridge.intercept_run_command_click(command, insert).unwrap(), expected);
+        assert_eq!(
+            bridge.intercept_run_command_click(command, insert).unwrap(),
+            expected
+        );
     }
-    assert_eq!(static_int(&bridge, "example/command/Witness", "ran"), Some(2));
+    assert_eq!(
+        static_int(&bridge, "example/command/Witness", "ran"),
+        Some(2)
+    );
     assert!(bridge.intercept_client_command("broken_probe").is_err());
     assert_eq!(
         bridge.intercept_client_command("say hello").unwrap(),
@@ -939,7 +945,12 @@ public class ClickMixin {
     );
     use hfc_runtime::bridge::{ListedPlayer, PlayerListFrame};
     let mut frame = PlayerListFrame {
-        width: 640, height: 360, online: true, header: None, footer: None, players: Vec::new(),
+        width: 640,
+        height: 360,
+        online: true,
+        header: None,
+        footer: None,
+        players: Vec::new(),
     };
     assert!(bridge.render_player_list(&frame).unwrap().is_none());
     frame.players.push(ListedPlayer {
@@ -954,9 +965,16 @@ public class ClickMixin {
         fallback_skin: String::new(),
         display: None,
     });
-    assert_eq!(bridge.render_player_list(&frame).unwrap().unwrap(), vec![
-        hfc_runtime::minecraft::GuiDraw::Fill { x1: 7, y1: 2, x2: 640, y2: 33, color: -1 }
-    ]);
+    assert_eq!(
+        bridge.render_player_list(&frame).unwrap().unwrap(),
+        vec![hfc_runtime::minecraft::GuiDraw::Fill {
+            x1: 7,
+            y1: 2,
+            x2: 640,
+            y2: 33,
+            color: -1
+        }]
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1027,7 +1045,10 @@ public class Probe {
         &java,
         &[
             ("example/executor/Probe.java", source),
-            ("com/mojang/brigadier/Message.java", "package com.mojang.brigadier; public interface Message { String getString(); }"),
+            (
+                "com/mojang/brigadier/Message.java",
+                "package com.mojang.brigadier; public interface Message { String getString(); }",
+            ),
         ],
         &dir,
         Some(&client),
@@ -1067,11 +1088,14 @@ public class Probe {
     assert_eq!(
         Vec::from(bridge.take_client_chat()),
         vec![
-            (serde_json::json!({"text":"one","extra":[{
+            (
+                serde_json::json!({"text":"one","extra":[{
                 "text":" two","color":"#ff5555","bold":true,"underlined":true,
                 "click_event":{"action":"run_command","command":"/example"},
                 "hover_event":{"action":"show_text","value":{"text":"Open"}}
-            },{"object":"player","player":{"name":"Example"},"hat":true}]}), false),
+            },{"object":"player","player":{"name":"Example"},"hat":true}]}),
+                false
+            ),
             (serde_json::json!({"text":"three"}), true)
         ]
     );

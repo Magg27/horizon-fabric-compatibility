@@ -328,8 +328,8 @@ pub use commands::ClientCommandLiteral;
 mod events;
 pub(crate) mod items;
 mod menu;
-mod screen;
 mod player_list;
+mod screen;
 pub use player_list::{ListedPlayer, PlayerListFrame};
 mod textures;
 

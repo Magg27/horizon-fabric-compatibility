@@ -1,7 +1,11 @@
 use hfc_runtime::bridge::{ListedPlayer, PlayerListFrame};
 use hfc_runtime::discovery::bridge_with_vanilla;
-use std::{path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant}};
 use hfc_runtime::snapshot::SnapshotJob;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 fn main() {
     let jar = PathBuf::from(std::env::args_os().nth(1).expect("mod jar"));
@@ -19,7 +23,10 @@ fn main() {
     bridge.set_game_dir(Some(dir.clone()));
     bridge.init().unwrap();
     assert!(bridge.has_player_list_hook());
-    println!("startup VFS writes/bytes: {:?}", bridge.interp.heap.fs.disk_write_totals());
+    println!(
+        "startup VFS writes/bytes: {:?}",
+        bridge.interp.heap.fs.disk_write_totals()
+    );
     let bridge = Arc::new(Mutex::new(bridge));
     let asynchronous = std::env::var_os("HFC_BENCH_ASYNC").is_some();
     let rich = std::env::var_os("HFC_BENCH_RICH").is_some();
@@ -71,7 +78,11 @@ fn main() {
         let before = bridge.lock().unwrap().interp.heap.fs.disk_write_totals();
         for run in 0..3 {
             if reopen && run != 0 {
-                bridge.lock().unwrap().set_player_list_visible(false).unwrap();
+                bridge
+                    .lock()
+                    .unwrap()
+                    .set_player_list_visible(false)
+                    .unwrap();
                 for _ in 0..5 {
                     bridge.lock().unwrap().client_tick();
                     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -82,7 +93,15 @@ fn main() {
                 let mut job = SnapshotJob::default();
                 let frame = frame.clone();
                 let bridge = Arc::clone(&bridge);
-                assert!(job.start(move || bridge.lock().unwrap().render_player_list(&frame).unwrap().unwrap()).unwrap());
+                assert!(
+                    job.start(move || bridge
+                        .lock()
+                        .unwrap()
+                        .render_player_list(&frame)
+                        .unwrap()
+                        .unwrap())
+                        .unwrap()
+                );
                 let submit = start.elapsed();
                 let mut max_poll = Duration::ZERO;
                 let draws = loop {
@@ -97,7 +116,12 @@ fn main() {
                 println!("  async submit={submit:?} max_poll={max_poll:?}");
                 draws
             } else {
-                bridge.lock().unwrap().render_player_list(&frame).unwrap().expect("accepted player list")
+                bridge
+                    .lock()
+                    .unwrap()
+                    .render_player_list(&frame)
+                    .unwrap()
+                    .expect("accepted player list")
             };
             println!(
                 "{count} players run {run}: {:?}, {} draws",
@@ -156,15 +180,27 @@ fn main() {
             }
         }
         if count > 1 && std::env::var_os("HFC_BENCH_LIVE").is_some() {
-            live(&bridge, frame.clone(), std::env::var_os("HFC_BENCH_ASYNC_TICKS").is_some());
+            live(
+                &bridge,
+                frame.clone(),
+                std::env::var_os("HFC_BENCH_ASYNC_TICKS").is_some(),
+            );
         }
         let after = bridge.lock().unwrap().interp.heap.fs.disk_write_totals();
-        println!("{count} players extraction VFS writes/bytes: ({}, {})", after.0 - before.0, after.1 - before.1);
+        println!(
+            "{count} players extraction VFS writes/bytes: ({}, {})",
+            after.0 - before.0,
+            after.1 - before.1
+        );
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-fn live(bridge: &Arc<Mutex<hfc_runtime::bridge::FabricBridge>>, mut frame: PlayerListFrame, async_ticks: bool) {
+fn live(
+    bridge: &Arc<Mutex<hfc_runtime::bridge::FabricBridge>>,
+    mut frame: PlayerListFrame,
+    async_ticks: bool,
+) {
     use hfc_runtime::minecraft::GuiDraw;
     let mut job = SnapshotJob::<Option<Vec<GuiDraw>>>::default();
     let mut samples = Vec::new();
@@ -187,7 +223,10 @@ fn live(bridge: &Arc<Mutex<hfc_runtime::bridge::FabricBridge>>, mut frame: Playe
         previous = start;
         if let Some(result) = job.poll() {
             if let Some(draws) = result.unwrap() {
-                let names = draws.iter().filter(|d| matches!(d, GuiDraw::Text { text, .. } if text.contains("Player"))).count();
+                let names = draws
+                    .iter()
+                    .filter(|d| matches!(d, GuiDraw::Text { text, .. } if text.contains("Player")))
+                    .count();
                 assert_eq!(names, frame.players.len());
                 for draw in &draws {
                     if let GuiDraw::Text { text, .. } = draw
@@ -210,14 +249,21 @@ fn live(bridge: &Arc<Mutex<hfc_runtime::bridge::FabricBridge>>, mut frame: Playe
             let count = pending.min(4);
             if async_ticks {
                 let bridge = Arc::clone(bridge);
-                assert!(job.start(move || {
-                    let mut bridge = bridge.lock().unwrap();
-                    for _ in 0..count { bridge.client_tick(); }
-                    None
-                }).unwrap());
+                assert!(
+                    job.start(move || {
+                        let mut bridge = bridge.lock().unwrap();
+                        for _ in 0..count {
+                            bridge.client_tick();
+                        }
+                        None
+                    })
+                    .unwrap()
+                );
             } else {
                 let mut bridge = bridge.lock().unwrap();
-                for _ in 0..count { bridge.client_tick(); }
+                for _ in 0..count {
+                    bridge.client_tick();
+                }
             }
             ticks += count;
             pending -= count;
@@ -231,7 +277,17 @@ fn live(bridge: &Arc<Mutex<hfc_runtime::bridge::FabricBridge>>, mut frame: Playe
             }
             let bridge = Arc::clone(bridge);
             let snapshot = frame.clone();
-            assert!(job.start(move || Some(bridge.lock().unwrap().render_player_list(&snapshot).unwrap().unwrap())).unwrap());
+            assert!(
+                job.start(move || Some(
+                    bridge
+                        .lock()
+                        .unwrap()
+                        .render_player_list(&snapshot)
+                        .unwrap()
+                        .unwrap()
+                ))
+                .unwrap()
+            );
             submitted += 1;
             next_extract = start + Duration::from_millis(250);
         }
@@ -247,8 +303,20 @@ fn live(bridge: &Arc<Mutex<hfc_runtime::bridge::FabricBridge>>, mut frame: Playe
     samples.sort_unstable();
     intervals.sort_unstable();
     let after = bridge.lock().unwrap().interp.heap.object_count();
-    assert!(headers.len() >= 2, "held list never refreshed changed headers: {headers:?}");
-    println!("live players={} observed_headers={} async_ticks={async_ticks} updates={completed} ticks={ticks} busy_frames={busy} frames={} main_p99={:?} main_max={:?} interval_p99={:?} interval_max={:?} heap_delta={} duration={:?}",
-        frame.players.len(), headers.len(), samples.len(), samples[samples.len()*99/100], samples.last().unwrap(),
-        intervals[intervals.len()*99/100], intervals.last().unwrap(), after.saturating_sub(before), started.elapsed());
+    assert!(
+        headers.len() >= 2,
+        "held list never refreshed changed headers: {headers:?}"
+    );
+    println!(
+        "live players={} observed_headers={} async_ticks={async_ticks} updates={completed} ticks={ticks} busy_frames={busy} frames={} main_p99={:?} main_max={:?} interval_p99={:?} interval_max={:?} heap_delta={} duration={:?}",
+        frame.players.len(),
+        headers.len(),
+        samples.len(),
+        samples[samples.len() * 99 / 100],
+        samples.last().unwrap(),
+        intervals[intervals.len() * 99 / 100],
+        intervals.last().unwrap(),
+        after.saturating_sub(before),
+        started.elapsed()
+    );
 }

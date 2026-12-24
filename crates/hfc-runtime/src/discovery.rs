@@ -48,7 +48,10 @@ pub fn version_jar(root: &Path) -> Option<PathBuf> {
 }
 
 pub fn version_jar_for(root: &Path, version: &str) -> Option<PathBuf> {
-    let path = root.join("versions").join(version).join(format!("{version}.jar"));
+    let path = root
+        .join("versions")
+        .join(version)
+        .join(format!("{version}.jar"));
     path.is_file().then_some(path)
 }
 
@@ -56,10 +59,19 @@ fn library_allowed(library: &serde_json::Value) -> bool {
     let Some(rules) = library.get("rules").and_then(serde_json::Value::as_array) else {
         return true;
     };
-    let os = if cfg!(target_os = "macos") { "osx" } else { std::env::consts::OS };
+    let os = if cfg!(target_os = "macos") {
+        "osx"
+    } else {
+        std::env::consts::OS
+    };
     let mut allowed = false;
     for rule in rules {
-        if rule.get("os").and_then(|os| os.get("name")).and_then(serde_json::Value::as_str).is_some_and(|name| name != os) {
+        if rule
+            .get("os")
+            .and_then(|os| os.get("name"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|name| name != os)
+        {
             continue;
         }
         allowed = rule.get("action").and_then(serde_json::Value::as_str) == Some("allow");
@@ -68,33 +80,54 @@ fn library_allowed(library: &serde_json::Value) -> bool {
 }
 
 pub fn jars_for_version(root: &Path, version: &str) -> hfc_core::Result<Vec<PathBuf>> {
-    let manifest = root.join("versions").join(version).join(format!("{version}.json"));
+    let manifest = root
+        .join("versions")
+        .join(version)
+        .join(format!("{version}.json"));
     let bytes = match std::fs::read(&manifest) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            log::warn!("Minecraft {version} has no version manifest; using the installed library directory");
+            log::warn!(
+                "Minecraft {version} has no version manifest; using the installed library directory"
+            );
             return Ok(all_jars(root));
         }
         Err(error) => return Err(hfc_core::Error::io(&manifest, error)),
     };
     let json: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|error| hfc_core::Error::new(manifest.display().to_string(), error.to_string()))?;
-    let libraries = json.get("libraries").and_then(serde_json::Value::as_array)
-        .ok_or_else(|| hfc_core::Error::new(manifest.display().to_string(), "missing libraries array"))?;
+    let libraries = json
+        .get("libraries")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| {
+            hfc_core::Error::new(manifest.display().to_string(), "missing libraries array")
+        })?;
     let mut jars = Vec::new();
     for library in libraries.iter().filter(|library| library_allowed(library)) {
-        let Some(path) = library.pointer("/downloads/artifact/path").and_then(serde_json::Value::as_str) else {
+        let Some(path) = library
+            .pointer("/downloads/artifact/path")
+            .and_then(serde_json::Value::as_str)
+        else {
             continue;
         };
         let path = Path::new(path);
-        if !path.components().all(|component| matches!(component, std::path::Component::Normal(_))) {
-            return Err(hfc_core::Error::new(manifest.display().to_string(), "invalid library artifact path"));
+        if !path
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
+        {
+            return Err(hfc_core::Error::new(
+                manifest.display().to_string(),
+                "invalid library artifact path",
+            ));
         }
         let jar = root.join("libraries").join(path);
         if jar.is_file() {
             jars.push(jar);
         } else {
-            log::debug!("Minecraft {version} library not installed: {}", jar.display());
+            log::debug!(
+                "Minecraft {version} library not installed: {}",
+                jar.display()
+            );
         }
     }
     Ok(jars)
@@ -117,7 +150,9 @@ pub fn image(root: &Path) -> Option<PathBuf> {
 fn image_java_major(path: &Path) -> Option<u32> {
     let home = path.parent()?.parent()?;
     if let Ok(release) = std::fs::read_to_string(home.join("release"))
-        && let Some(major) = release.lines().find_map(|line| line.strip_prefix("JAVA_VERSION="))
+        && let Some(major) = release
+            .lines()
+            .find_map(|line| line.strip_prefix("JAVA_VERSION="))
             .and_then(|version| version.trim_matches('"').split(['.', '-', '+']).next())
             .and_then(|version| version.parse::<u32>().ok())
     {
@@ -160,10 +195,21 @@ pub fn load_vanilla_classpath(
     version: &str,
     java_major: u32,
 ) -> hfc_core::Result<()> {
-    let client = version_jar_for(root, version)
-        .ok_or_else(|| hfc_core::Error::new("Minecraft classpath", format!("Minecraft {version} JAR is not installed in {}", root.display())))?;
+    let client = version_jar_for(root, version).ok_or_else(|| {
+        hfc_core::Error::new(
+            "Minecraft classpath",
+            format!(
+                "Minecraft {version} JAR is not installed in {}",
+                root.display()
+            ),
+        )
+    })?;
     let libraries = jars_for_version(root, version)?;
-    log::info!("Fabric classpath: Minecraft {version} at {}, {} libraries", client.display(), libraries.len());
+    log::info!(
+        "Fabric classpath: Minecraft {version} at {}, {} libraries",
+        client.display(),
+        libraries.len()
+    );
     bridge.add_jar(&client)?;
     for jar in libraries {
         bridge.add_jar(&jar)?;
@@ -193,7 +239,8 @@ mod tests {
 
     #[test]
     fn module_only_runtime_detects_java_major_from_real_class() {
-        let Some(source) = minecraft_dir().and_then(|root| image_for_java(&root, JAVA_MAJOR)) else {
+        let Some(source) = minecraft_dir().and_then(|root| image_for_java(&root, JAVA_MAJOR))
+        else {
             eprintln!("Skipping module-only runtime test: no Java {JAVA_MAJOR} image installed");
             return;
         };
@@ -234,13 +281,26 @@ mod tests {
         for version in [25, 26] {
             let home = root.join("runtime").join(format!("jdk-{version}"));
             std::fs::create_dir_all(home.join("lib")).unwrap();
-            std::fs::write(home.join("release"), format!("JAVA_VERSION=\"{version}.0.1\"\n")).unwrap();
+            std::fs::write(
+                home.join("release"),
+                format!("JAVA_VERSION=\"{version}.0.1\"\n"),
+            )
+            .unwrap();
             std::fs::write(home.join("lib/modules"), []).unwrap();
         }
-        assert_eq!(version_jar_for(&root, "26.3"), Some(root.join("versions/26.3/26.3.jar")));
+        assert_eq!(
+            version_jar_for(&root, "26.3"),
+            Some(root.join("versions/26.3/26.3.jar"))
+        );
         assert_eq!(version_jar_for(&root, "missing"), None);
-        assert_eq!(jars_for_version(&root, "26.3").unwrap(), vec![root.join("libraries/a/1/a.jar")]);
-        assert_eq!(image_for_java(&root, 25), Some(root.join("runtime/jdk-25/lib/modules")));
+        assert_eq!(
+            jars_for_version(&root, "26.3").unwrap(),
+            vec![root.join("libraries/a/1/a.jar")]
+        );
+        assert_eq!(
+            image_for_java(&root, 25),
+            Some(root.join("runtime/jdk-25/lib/modules"))
+        );
         assert_eq!(image_for_java(&root, 24), None);
         std::fs::remove_dir_all(root).unwrap();
     }

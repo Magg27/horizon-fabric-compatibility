@@ -25,7 +25,10 @@ fn encode_node(heap: &Heap, v: &Value, depth: usize, left: &mut usize) -> Json {
         return json!(s);
     }
     let mut out = json!({"text":field(heap,v,"text").and_then(string).unwrap_or("")});
-    if let Some(object) = field(heap, v, "hostObject").and_then(string).and_then(|s| serde_json::from_str::<Json>(s).ok()) {
+    if let Some(object) = field(heap, v, "hostObject")
+        .and_then(string)
+        .and_then(|s| serde_json::from_str::<Json>(s).ok())
+    {
         out = object;
     }
     if let Some(sprite) = field(heap, v, "contents").and_then(|c| field(heap, c, "contents"))
@@ -40,12 +43,18 @@ fn encode_node(heap: &Heap, v: &Value, depth: usize, left: &mut usize) -> Json {
     }
     if let Some(style) = field(heap, v, "style") {
         if out.get("text").and_then(Json::as_str) == Some("\u{fffc}")
-            && let Some(object) = field(heap, style, "font").and_then(|font| field(heap, font, "hostObject")).and_then(string).and_then(|s| serde_json::from_str::<Json>(s).ok())
+            && let Some(object) = field(heap, style, "font")
+                .and_then(|font| field(heap, font, "hostObject"))
+                .and_then(string)
+                .and_then(|s| serde_json::from_str::<Json>(s).ok())
         {
             out = object;
         }
         if let Some(font) = field(heap, style, "font").and_then(|font| field(heap, font, "id")) {
-            if let (Some(namespace), Some(path)) = (field(heap, font, "namespace").and_then(string), field(heap, font, "path").and_then(string)) {
+            if let (Some(namespace), Some(path)) = (
+                field(heap, font, "namespace").and_then(string),
+                field(heap, font, "path").and_then(string),
+            ) {
                 out["font"] = json!(format!("{namespace}:{path}"));
             }
         }
