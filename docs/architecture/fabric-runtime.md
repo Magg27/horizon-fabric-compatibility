@@ -1233,13 +1233,19 @@ What a hit cannot skip is `MdmMod.onInitialize` (~46M instructions, release ~5.1
 `Block` objects the later stages run. That is the warm start's remaining gap to a game without
 the mod (8.9 s against 2.6 s). It is logged when an `onInitialize` uses over 1M instructions.
 
-### Legacy mouse input
+### Mouse input
 
-Set `HFC_LEGACY_MOUSE_FALLBACK=1` for screens mixing SDL widgets with
-zero-based primary-button checks. An unhandled SDL left press gets one retry
-as button zero on the same screen. If accepted, the drag and release use zero.
-A handled press or interpreter error never triggers a retry. This stays opt-in
-because a handler can perform an action even when it returns false.
+Minecraft 26.3 receives the host's SDL button numbers once per physical
+event. The previous opt-in retry with button zero has been removed: it
+could invoke a handler twice and made a legacy button check appear to be
+compatible with the current API. A mod that checks GLFW button zero instead
+of SDL primary button one must correct its own handler.
+
+GUI screen extraction and player-list extraction synchronize the window's
+GUI dimensions and scale and the requested GUI scale option from the host.
+`OptionInstance.get()` reads the object's value rather than returning a
+fixed integer. The other client options and local player projection remain
+partial.
 
 ### Chat command clicks
 
@@ -1257,7 +1263,14 @@ time, cancellation and the number of queued messages without command text.
 With `HFC_PLAYER_LIST=1`, the client offers a snapshot of the listed players,
 display names, game modes, latencies, skins, team membership and styled header/footer to
 `PlayerTabOverlay.extractRenderState` HEAD injectors. The overlay persists
-between openings. A cancelled invocation with recorded draws replaces the
+between openings. The connected client roster, scoreboard and header/footer
+are also synchronized independently of overlay visibility, at a bounded
+250 ms cadence when the overlay worker is idle. The current connection is
+shared with command dispatch, and cleared on world reset. Minecraft.level
+is null before that projection and after reset. The same HUD overlay is
+reachable through Gui.hud.getTabList() in mod screens. The real overlay
+constructor runs, and static @Shadow fields resolve to their declared
+Minecraft target field rather than copying a specific comparator. A cancelled invocation with recorded draws replaces the
 native list. An error, empty output, no cancellation or a list scoreboard
 objective keeps the native renderer. The bridge supplies a Java scoreboard
 populated with the listed players' team names and memberships using the real
@@ -1365,3 +1378,16 @@ first draws (131–398 ms, median 142.8 ms), with average skin residency of
 necessity to wait for another extraction on recent reopenings; fresh callback
 latency is unchanged and live testing is still required. The opt-in frame profile
 logs `HFC tab warm replay` separately from the first fresh result.
+
+### Menu synchronization audit
+
+Host menu slots now route through the actual Java Slot instances captured
+from the menu's slots list. The runtime no longer names any particular
+mod's inventory class when reading or writing a menu slot. A different
+provider or missing slot is rejected. Debug-only fixture helpers accept the
+inventory class from the test caller. The host grid fallback still has
+partial slot acceptance and container semantics; a stone probe does not
+prove that a slot accepts all items.
+
+See [the compatibility audit](../handoff/compatibility-audit.md) for the
+specific evidence, history, remaining incomplete state and verification.

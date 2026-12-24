@@ -2087,10 +2087,26 @@ fn push_gui_draw(heap: &mut Heap, graphics: usize, draw: GuiDraw) {
     let rect = |x1: i32, y1: i32, x2: i32, y2: i32| -> (i32, i32, i32, i32) {
         let corners = [point(x1, y1), point(x1, y2), point(x2, y1), point(x2, y2)];
         (
-            corners.iter().map(|p| p.0).fold(f32::INFINITY, f32::min).round() as i32,
-            corners.iter().map(|p| p.1).fold(f32::INFINITY, f32::min).round() as i32,
-            corners.iter().map(|p| p.0).fold(f32::NEG_INFINITY, f32::max).round() as i32,
-            corners.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max).round() as i32,
+            corners
+                .iter()
+                .map(|p| p.0)
+                .fold(f32::INFINITY, f32::min)
+                .round() as i32,
+            corners
+                .iter()
+                .map(|p| p.1)
+                .fold(f32::INFINITY, f32::min)
+                .round() as i32,
+            corners
+                .iter()
+                .map(|p| p.0)
+                .fold(f32::NEG_INFINITY, f32::max)
+                .round() as i32,
+            corners
+                .iter()
+                .map(|p| p.1)
+                .fold(f32::NEG_INFINITY, f32::max)
+                .round() as i32,
         )
     };
     let scale_x = m00.hypot(m01);
@@ -2145,10 +2161,22 @@ fn push_gui_draw(heap: &mut Heap, graphics: usize, draw: GuiDraw) {
             }
         }
         GuiDraw::Scissor { x1, y1, x2, y2 } => {
-            let (x1, y1, x2, y2) = if x1 >= x2 || y1 >= y2 { (0, 0, 0, 0) } else { rect(x1, y1, x2, y2) };
+            let (x1, y1, x2, y2) = if x1 >= x2 || y1 >= y2 {
+                (0, 0, 0, 0)
+            } else {
+                rect(x1, y1, x2, y2)
+            };
             GuiDraw::Scissor { x1, y1, x2, y2 }
         }
-        GuiDraw::Text { text, x, y, color, component, shadow, .. } => {
+        GuiDraw::Text {
+            text,
+            x,
+            y,
+            color,
+            component,
+            shadow,
+            ..
+        } => {
             let (x, y) = point(x, y);
             GuiDraw::Text {
                 text,
@@ -2760,7 +2788,10 @@ fn dispatch_builtin_inner(
     // labels keep their text instead of falling through to a real JDK/Minecraft
     // method whose fields the runtime does not carry.
     if method_name == "getVisualOrderText" && !args.is_empty() {
-        return BuiltinResult::Handled(crate::gui_text::sequence_from_parts(heap, vec![args[0].clone()]));
+        return BuiltinResult::Handled(crate::gui_text::sequence_from_parts(
+            heap,
+            vec![args[0].clone()],
+        ));
     }
 
     // `FormattedCharSequence` is a functional interface in 26.3: its factories
@@ -2774,19 +2805,34 @@ fn dispatch_builtin_inner(
             "forward" | "backward" | "codepoint" => {
                 let first = args.first().unwrap_or(&Value::NULL);
                 let text = if method_name == "codepoint" {
-                    char::from_u32(first.as_int() as u32).map(|c| c.to_string()).unwrap_or_default()
+                    char::from_u32(first.as_int() as u32)
+                        .map(|c| c.to_string())
+                        .unwrap_or_default()
                 } else {
                     let text = text_of_value(heap, first);
-                    if method_name == "backward" { text.chars().rev().collect() } else { text }
+                    if method_name == "backward" {
+                        text.chars().rev().collect()
+                    } else {
+                        text
+                    }
                 };
-                Some(crate::gui_text::sequence_from_text(heap, text, args.get(1).cloned().unwrap_or(Value::NULL)))
+                Some(crate::gui_text::sequence_from_text(
+                    heap,
+                    text,
+                    args.get(1).cloned().unwrap_or(Value::NULL),
+                ))
             }
             "composite" | "fromPair" | "fromList" => {
-                let parts = args.iter().flat_map(|value| match value.as_obj().and_then(|id| heap.get(id)) {
-                    Some(JavaObject::List(items)) | Some(JavaObject::Set(items)) | Some(JavaObject::Stream(items)) => items.clone(),
-                    Some(JavaObject::Array { elements, .. }) => elements.clone(),
-                    _ => vec![value.clone()],
-                }).collect();
+                let parts = args
+                    .iter()
+                    .flat_map(|value| match value.as_obj().and_then(|id| heap.get(id)) {
+                        Some(JavaObject::List(items))
+                        | Some(JavaObject::Set(items))
+                        | Some(JavaObject::Stream(items)) => items.clone(),
+                        Some(JavaObject::Array { elements, .. }) => elements.clone(),
+                        _ => vec![value.clone()],
+                    })
+                    .collect();
                 Some(crate::gui_text::sequence_from_parts(heap, parts))
             }
             _ => None,
@@ -6387,7 +6433,10 @@ fn dispatch_builtin_inner(
         || class_name == "org/apache/log4j/Logger"
         || class_name.contains("Logger")
     {
-        if let Some(level) = method_name.strip_prefix("is").and_then(|name| name.strip_suffix("Enabled")) {
+        if let Some(level) = method_name
+            .strip_prefix("is")
+            .and_then(|name| name.strip_suffix("Enabled"))
+        {
             let enabled = match level {
                 "Trace" => log::log_enabled!(log::Level::Trace),
                 "Debug" => log::log_enabled!(log::Level::Debug),
@@ -7056,7 +7105,7 @@ fn dispatch_builtin_inner(
     // Minecraft's client singleton. Mods read `font`, `gui`, `options`,
     // `level`, `player` and `window` from it, and open their screens through
     // `minecraft.gui.setScreen`.
-    if let Some(id) = heap.tab_connection {
+    if let Some(id) = heap.client_connection {
         if class_name == "net/minecraft/client/multiplayer/PlayerInfo"
             && method_name == "getSkin"
             && let Some(JavaObject::Instance { fields, .. }) =
@@ -7095,11 +7144,9 @@ fn dispatch_builtin_inner(
         if class_name == "net/minecraft/client/multiplayer/ClientLevel"
             && method_name == "getScoreboard"
             && let Some(JavaObject::Instance { fields, .. }) = heap.get(id)
+            && fields.get("level") == args.first()
         {
             return BuiltinResult::Handled(fields["scoreboard"].clone());
-        }
-        if class_name == "net/minecraft/client/Minecraft" && method_name == "getConnection" {
-            return BuiltinResult::Handled(Value::Object(Some(id)));
         }
         if class_name == "net/minecraft/client/multiplayer/ClientPacketListener"
             && args.first().and_then(Value::as_obj) == Some(id)
@@ -7115,6 +7162,9 @@ fn dispatch_builtin_inner(
         }
     }
     if class_name == "net/minecraft/client/Minecraft" {
+        if method_name == "getConnection" {
+            return BuiltinResult::Handled(Value::Object(heap.client_connection));
+        }
         if method_name == "getInstance" {
             if let Some(id) = heap.get_singleton("net/minecraft/client/Minecraft") {
                 return BuiltinResult::Handled(Value::Object(Some(id)));
@@ -7123,14 +7173,27 @@ fn dispatch_builtin_inner(
                 class_name: "net/minecraft/client/gui/Font".into(),
                 fields: [("lineHeight".to_string(), Value::Int(9))].into(),
             });
+            let hud = heap.alloc(JavaObject::Instance {
+                class_name: "net/minecraft/client/gui/Hud".into(),
+                fields: HashMap::new(),
+            });
+            heap.set_singleton("net/minecraft/client/gui/Hud", hud);
             let gui = heap.alloc(JavaObject::Instance {
                 class_name: "net/minecraft/client/gui/Gui".into(),
-                fields: [("screen".to_string(), Value::NULL)].into(),
+                fields: [
+                    ("screen".to_string(), Value::NULL),
+                    ("hud".to_string(), Value::Object(Some(hud))),
+                ]
+                .into(),
+            });
+            let scale = heap.alloc(JavaObject::Instance {
+                class_name: "net/minecraft/client/OptionInstance".into(),
+                fields: [("value".to_string(), Value::Int(0))].into(),
             });
             let options = heap.alloc(JavaObject::Instance {
                 class_name: "net/minecraft/client/Options".into(),
                 fields: [
-                    ("guiScale".to_string(), Value::Int(2)),
+                    ("guiScale".to_string(), Value::Object(Some(scale))),
                     ("renderDistance".to_string(), Value::Int(12)),
                     ("fullscreen".to_string(), Value::from_bool(false)),
                 ]
@@ -7147,7 +7210,6 @@ fn dispatch_builtin_inner(
                 ]
                 .into(),
             });
-            let level = heap.alloc_level(Level::new(true));
             let player = heap.alloc_player(Player::new(0));
             // `AbstractContainerScreen.slotClicked` hands every slot click to
             // `minecraft.gameMode.handleContainerInput`, and that is what runs
@@ -7169,7 +7231,7 @@ fn dispatch_builtin_inner(
                     ("gui".to_string(), Value::Object(Some(gui))),
                     ("options".to_string(), Value::Object(Some(options))),
                     ("window".to_string(), Value::Object(Some(window))),
-                    ("level".to_string(), Value::Object(Some(level))),
+                    ("level".to_string(), Value::NULL),
                     ("player".to_string(), Value::Object(Some(player))),
                     ("gameMode".to_string(), Value::Object(Some(game_mode))),
                     ("screen".to_string(), Value::NULL),
@@ -7466,16 +7528,26 @@ fn dispatch_builtin_inner(
         return BuiltinResult::Handled(Value::Float(delta));
     }
 
-    if class_name == "net/minecraft/client/Options" && method_name == "guiScale" {
-        let id = heap.alloc(JavaObject::Instance {
-            class_name: "net/minecraft/client/OptionInstance".into(),
-            fields: [("value".to_string(), Value::Int(2))].into(),
-        });
-        return BuiltinResult::Handled(Value::Object(Some(id)));
+    if class_name == "net/minecraft/client/Options"
+        && method_name == "guiScale"
+        && let Some(JavaObject::Instance { fields, .. }) = args
+            .first()
+            .and_then(Value::as_obj)
+            .and_then(|id| heap.get(id))
+        && let Some(value) = fields.get("guiScale")
+    {
+        return BuiltinResult::Handled(value.clone());
     }
 
-    if class_name == "net/minecraft/client/OptionInstance" && method_name == "get" {
-        return BuiltinResult::Handled(Value::Int(2));
+    if class_name == "net/minecraft/client/OptionInstance"
+        && method_name == "get"
+        && let Some(JavaObject::Instance { fields, .. }) = args
+            .first()
+            .and_then(Value::as_obj)
+            .and_then(|id| heap.get(id))
+        && let Some(value) = fields.get("value")
+    {
+        return BuiltinResult::Handled(value.clone());
     }
 
     if class_name == "net/minecraft/client/renderer/texture/AbstractTexture"
@@ -7583,17 +7655,24 @@ fn dispatch_builtin_inner(
     if method_name == "equals"
         && descriptor == "(Ljava/lang/Object;)Z"
         && let [left, right] = args
-        && let Some(JavaObject::Instance { class_name: kind, fields }) =
-            left.as_obj().and_then(|id| heap.get(id))
-        && matches!(kind.as_str(),
+        && let Some(JavaObject::Instance {
+            class_name: kind,
+            fields,
+        }) = left.as_obj().and_then(|id| heap.get(id))
+        && matches!(
+            kind.as_str(),
             "net/minecraft/network/chat/ClickEvent$RunCommand"
-            | "net/minecraft/network/chat/ClickEvent$SuggestCommand")
+                | "net/minecraft/network/chat/ClickEvent$SuggestCommand"
+        )
     {
         let equal = match right.as_obj().and_then(|id| heap.get(id)) {
-            Some(JavaObject::Instance { class_name: other, fields: values }) if other == kind => {
-                fields.get("command").zip(values.get("command"))
-                    .is_some_and(|(a, b)| java_equals(heap, a, b))
-            }
+            Some(JavaObject::Instance {
+                class_name: other,
+                fields: values,
+            }) if other == kind => fields
+                .get("command")
+                .zip(values.get("command"))
+                .is_some_and(|(a, b)| java_equals(heap, a, b)),
             _ => false,
         };
         return BuiltinResult::Handled(Value::from_bool(equal));
@@ -7618,7 +7697,9 @@ fn dispatch_builtin_inner(
         && method_name == "handleSystemMessage"
         && descriptor == "(Lnet/minecraft/network/chat/Component;Z)V"
         && let [receiver, message, overlay] = args
-        && receiver.as_obj().is_some_and(|id| heap.get_singleton(CHAT) == Some(id))
+        && receiver
+            .as_obj()
+            .is_some_and(|id| heap.get_singleton(CHAT) == Some(id))
     {
         let text = crate::chat_component::encode(heap, message);
         if heap.client_chat.len() >= 256 {
@@ -7926,22 +8007,34 @@ fn dispatch_builtin_inner(
                 component: crate::gui_text::component(heap, &args[2]),
                 matrix: [1.0, 0.0, 0.0, 1.0],
                 subpixel: [0.0, 0.0],
-                shadow: if descriptor.ends_with("Z)V") { args.last().is_some_and(Value::as_bool) } else { true },
+                shadow: if descriptor.ends_with("Z)V") {
+                    args.last().is_some_and(Value::as_bool)
+                } else {
+                    true
+                },
             });
         } else if method_name == "textWithWordWrap" && args.len() >= 7 {
             let lines = crate::gui_text::wrap(heap, &args[2], args[5].as_int());
             if let Some(graphics) = args[0].as_obj() {
                 for (i, line) in lines.iter().enumerate() {
-                    push_gui_draw(heap, graphics, GuiDraw::Text {
-                        text: text_of_value(heap, line),
-                        x: args[3].as_int(),
-                        y: args[4].as_int() + i as i32 * 9,
-                        color: args[6].as_int(),
-                        component: crate::gui_text::component(heap, line),
-                        matrix: [1.0, 0.0, 0.0, 1.0],
-                        subpixel: [0.0, 0.0],
-                        shadow: if descriptor.ends_with("Z)V") { args.last().is_some_and(Value::as_bool) } else { true },
-                    });
+                    push_gui_draw(
+                        heap,
+                        graphics,
+                        GuiDraw::Text {
+                            text: text_of_value(heap, line),
+                            x: args[3].as_int(),
+                            y: args[4].as_int() + i as i32 * 9,
+                            color: args[6].as_int(),
+                            component: crate::gui_text::component(heap, line),
+                            matrix: [1.0, 0.0, 0.0, 1.0],
+                            subpixel: [0.0, 0.0],
+                            shadow: if descriptor.ends_with("Z)V") {
+                                args.last().is_some_and(Value::as_bool)
+                            } else {
+                                true
+                            },
+                        },
+                    );
                 }
             }
             return BuiltinResult::Handled(Value::NULL);
@@ -9815,7 +9908,8 @@ fn dispatch_builtin_inner(
             }
             return BuiltinResult::Handled(args[0].clone());
         } else if method_name == "getStyle" && !args.is_empty() {
-            if let Some(JavaObject::Instance { fields, .. }) = args[0].as_obj().and_then(|id| heap.get(id))
+            if let Some(JavaObject::Instance { fields, .. }) =
+                args[0].as_obj().and_then(|id| heap.get(id))
                 && let Some(style) = fields.get("style").filter(|v| !v.is_null())
             {
                 return BuiltinResult::Handled(style.clone());
@@ -9826,7 +9920,9 @@ fn dispatch_builtin_inner(
             });
             return BuiltinResult::Handled(Value::Object(Some(style)));
         } else if method_name == "setStyle" && args.len() == 2 {
-            if let Some(JavaObject::Instance { fields, .. }) = args[0].as_obj().and_then(|id| heap.get_mut(id)) {
+            if let Some(JavaObject::Instance { fields, .. }) =
+                args[0].as_obj().and_then(|id| heap.get_mut(id))
+            {
                 fields.insert("style".into(), args[1].clone());
             }
             return BuiltinResult::Handled(args[0].clone());
@@ -9857,11 +9953,18 @@ fn dispatch_builtin_inner(
             if let Some(id) = args[0].as_obj() {
                 if let Some(JavaObject::Instance { class_name, fields }) = heap.get(id) {
                     let (class_name, mut fields) = (class_name.clone(), fields.clone());
-                    let children = match fields.get("siblings").and_then(Value::as_obj).and_then(|id| heap.get(id)) {
+                    let children = match fields
+                        .get("siblings")
+                        .and_then(Value::as_obj)
+                        .and_then(|id| heap.get(id))
+                    {
                         Some(JavaObject::List(items)) if method_name == "copy" => items.clone(),
                         _ => Vec::new(),
                     };
-                    fields.insert("siblings".into(), Value::Object(Some(heap.alloc_list(children))));
+                    fields.insert(
+                        "siblings".into(),
+                        Value::Object(Some(heap.alloc_list(children))),
+                    );
                     if method_name == "plainCopy" {
                         fields.remove("style");
                     }
@@ -10049,21 +10152,40 @@ mod tests {
                 ("m11".into(), Value::Float(0.5)),
                 ("m20".into(), Value::Float(10.25)),
                 ("m21".into(), Value::Float(20.0)),
-            ].into(),
+            ]
+            .into(),
         });
         let graphics = heap.alloc_native(GuiGraphics::new(100, 100));
         heap.get_native_mut::<GuiGraphics>(graphics).unwrap().pose = Some(pose);
-        push_gui_draw(&mut heap, graphics, GuiDraw::Text {
-            text: "abc".into(), x: 3, y: 4, color: -1,
-            component: None, matrix: [1., 0., 0., 1.], subpixel: [0.; 2], shadow: false,
-        });
+        push_gui_draw(
+            &mut heap,
+            graphics,
+            GuiDraw::Text {
+                text: "abc".into(),
+                x: 3,
+                y: 4,
+                color: -1,
+                component: None,
+                matrix: [1., 0., 0., 1.],
+                subpixel: [0.; 2],
+                shadow: false,
+            },
+        );
         let draw = &heap.get_native::<GuiGraphics>(graphics).unwrap().draws[0];
-        assert_eq!(draw, &GuiDraw::Text {
-            text: "abc".into(), x: 11, y: 23, color: -1,
-            component: None, matrix: [0.5, 0.25, -0.25, 0.5], subpixel: [-0.25, -0.25], shadow: false,
-        });
+        assert_eq!(
+            draw,
+            &GuiDraw::Text {
+                text: "abc".into(),
+                x: 11,
+                y: 23,
+                color: -1,
+                component: None,
+                matrix: [0.5, 0.25, -0.25, 0.5],
+                subpixel: [-0.25, -0.25],
+                shadow: false,
+            }
+        );
     }
-
 
     #[test]
     fn every_26_3_send_particles_overload_keeps_its_argument_positions() {

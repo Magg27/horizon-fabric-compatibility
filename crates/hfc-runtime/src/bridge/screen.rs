@@ -94,6 +94,49 @@ impl FabricBridge {
         }
     }
 
+    pub fn sync_gui_dimensions(
+        &mut self,
+        width: i32,
+        height: i32,
+        scale: i32,
+        requested_scale: i32,
+    ) -> Result<()> {
+        let mc = self.interp.execute_method(
+            "net/minecraft/client/Minecraft",
+            "getInstance",
+            "()Lnet/minecraft/client/Minecraft;",
+            &[],
+        )?;
+        let window = self
+            .interp
+            .instance_field(&mc, "window")
+            .and_then(|value| value.as_obj());
+        let options = self.interp.instance_field(&mc, "options");
+        if let Some(JavaObject::Instance { fields, .. }) =
+            window.and_then(|id| self.interp.heap.get_mut(id))
+        {
+            for (name, value) in [
+                ("guiScaledWidth", width),
+                ("guiScaledHeight", height),
+                ("guiScale", scale),
+                ("width", width.saturating_mul(scale)),
+                ("height", height.saturating_mul(scale)),
+                ("framebufferWidth", width.saturating_mul(scale)),
+                ("framebufferHeight", height.saturating_mul(scale)),
+            ] {
+                fields.insert(name.into(), Value::Int(value));
+            }
+        }
+        if let Some(option) =
+            options.and_then(|options| self.interp.instance_field(&options, "guiScale"))
+            && let Some(JavaObject::Instance { fields, .. }) =
+                option.as_obj().and_then(|id| self.interp.heap.get_mut(id))
+        {
+            fields.insert("value".into(), Value::Int(requested_scale));
+        }
+        Ok(())
+    }
+
     /// Replay the open screen's `GuiGraphicsExtractor` display list. Returns
     /// `None` when no mod screen is open.
     pub fn render_screen(
@@ -356,18 +399,8 @@ impl FabricBridge {
                 .dispatch_mouse_button(screen, x, y, mapped, false)
                 .unwrap_or(false);
         }
-        let mut mapped = button;
-        let mut handled = self.dispatch_mouse_button(screen, x, y, button, true);
-        if handled == Some(false)
-            && button == 1
-            && std::env::var("HFC_LEGACY_MOUSE_FALLBACK").as_deref() == Ok("1")
-            && self.current_screen().and_then(|s| s.as_obj()) == Some(screen)
-            && self.dispatch_mouse_button(screen, x, y, 0, true) == Some(true)
-        {
-            mapped = 0;
-            handled = Some(true);
-        }
-        self.drag_button = Some((button, mapped, screen));
+        let handled = self.dispatch_mouse_button(screen, x, y, button, true);
+        self.drag_button = Some((button, button, screen));
         handled.unwrap_or(false)
     }
 

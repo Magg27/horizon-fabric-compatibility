@@ -22,6 +22,75 @@ fn real_client_commands_menu_and_held_player_list() {
     for _ in 0..5 {
         bridge.client_tick();
     }
+    let mut frame = PlayerListFrame {
+        width: 960,
+        height: 540,
+        online: true,
+        header: Some(serde_json::json!("Initial header")),
+        footer: Some(serde_json::json!("Initial footer")),
+        players: (0..80)
+            .rev()
+            .map(|i| ListedPlayer {
+                uuid: i as u128 + 1,
+                name: format!("Player{i:04}"),
+                latency: match i {
+                    0 => -1,
+                    1 => 150,
+                    2 => 300,
+                    3 => 600,
+                    4 => 1000,
+                    _ => i,
+                },
+                game_mode: 0,
+                list_order: 0,
+                team: Some(if i % 2 == 0 { "02_second" } else { "01_first" }.into()),
+                show_hat: true,
+                skin: format!("skins/test-{i}"),
+                fallback_skin: "minecraft:entity/player/wide/steve".into(),
+                display: Some(
+                    serde_json::json!({"text":format!("Player{i:04}"),"color":"#55ff55"}),
+                ),
+            })
+            .collect(),
+    };
+    let contains = |draws: &[GuiDraw], name: &str| {
+        draws
+            .iter()
+            .any(|draw| matches!(draw, GuiDraw::Text { text, .. } if text.contains(name)))
+    };
+    bridge.sync_gui_dimensions(640, 360, 3, 0).unwrap();
+    let mc = bridge
+        .interp
+        .execute_method(
+            "net/minecraft/client/Minecraft",
+            "getInstance",
+            "()Lnet/minecraft/client/Minecraft;",
+            &[],
+        )
+        .unwrap();
+    let window = bridge
+        .interp
+        .execute_method(
+            "net/minecraft/client/Minecraft",
+            "getWindow",
+            "()Lcom/mojang/blaze3d/platform/Window;",
+            &[mc],
+        )
+        .unwrap();
+    assert_eq!(
+        bridge
+            .interp
+            .execute_method(
+                "com/mojang/blaze3d/platform/Window",
+                "getGuiScale",
+                "()I",
+                &[window]
+            )
+            .unwrap()
+            .as_int(),
+        3
+    );
+    bridge.sync_client_player_list(&frame).unwrap();
     let registered = bridge
         .register_client_command_literals(&["help".into()])
         .unwrap();
@@ -56,39 +125,37 @@ fn real_client_commands_menu_and_held_player_list() {
     );
     bridge.client_tick();
     assert!(bridge.current_screen().is_some());
-    assert!(!bridge.render_screen(640, 360, 0.).unwrap().unwrap().is_empty());
+    let preview = bridge.render_screen(640, 360, 0.).unwrap().unwrap();
+    assert!(contains(&preview, "Live preview"));
+    assert!(contains(&preview, "Player0000"));
+    assert!(!contains(&preview, "Offline preview"));
+    assert!(!contains(&preview, "|||"));
+    for sprite in [
+        "ping_unknown",
+        "ping_1",
+        "ping_2",
+        "ping_3",
+        "ping_4",
+        "ping_5",
+    ] {
+        assert!(preview.iter().any(|draw| matches!(draw, GuiDraw::Blit { texture, width, height, .. } if texture.ends_with(sprite) && *width > 0 && *height > 0)), "missing {sprite}");
+    }
     bridge.close_screen();
-    assert_eq!(bridge.intercept_client_command("tabbuso config").unwrap(), Flow::Cancel);
+    assert_eq!(
+        bridge.intercept_client_command("tabbuso config").unwrap(),
+        Flow::Cancel
+    );
     bridge.client_tick();
     assert!(bridge.current_screen().is_some());
-    assert!(!bridge.render_screen(640, 360, 0.).unwrap().unwrap().is_empty());
+    assert!(
+        !bridge
+            .render_screen(640, 360, 0.)
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
     bridge.close_screen();
 
-    let mut frame = PlayerListFrame {
-        width: 960,
-        height: 540,
-        online: true,
-        header: Some(serde_json::json!("Initial header")),
-        footer: Some(serde_json::json!("Initial footer")),
-        players: (0..80)
-            .rev()
-            .map(|i| ListedPlayer {
-                uuid: i as u128 + 1,
-                name: format!("Player{i:04}"),
-                latency: i,
-                game_mode: 0,
-                list_order: 0,
-                team: Some(if i % 2 == 0 { "02_second" } else { "01_first" }.into()),
-                show_hat: true,
-                skin: format!("skins/test-{i}"),
-                fallback_skin: "minecraft:entity/player/wide/steve".into(),
-                display: Some(
-                    serde_json::json!({"text":format!("Player{i:04}"),"color":"#55ff55"}),
-                ),
-            })
-            .collect(),
-    };
-    let contains = |draws: &[GuiDraw], name: &str| draws.iter().any(|draw| matches!(draw, GuiDraw::Text { text, .. } if text.contains(name)));
     let first = bridge.render_player_list(&frame).unwrap().unwrap();
     assert!(contains(&first, "Player0000"));
     assert!(first.iter().any(|draw| matches!(draw,
@@ -145,7 +212,15 @@ fn real_client_commands_menu_and_held_player_list() {
     let bridge = std::sync::Arc::new(std::sync::Mutex::new(bridge));
     let mut job = hfc_runtime::snapshot::SnapshotJob::default();
     let worker_bridge = bridge.clone();
-    assert!(job.start(move || worker_bridge.lock().unwrap().render_player_list(&frame).unwrap().unwrap()).unwrap());
+    assert!(
+        job.start(move || worker_bridge
+            .lock()
+            .unwrap()
+            .render_player_list(&frame)
+            .unwrap()
+            .unwrap())
+            .unwrap()
+    );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     let updated = loop {
         assert!(std::time::Instant::now() < deadline);
@@ -170,9 +245,28 @@ fn real_client_commands_menu_and_held_player_list() {
     assert!(contains(&updated, "Changed footer"));
     let mut bridge = bridge.lock().unwrap();
     bridge.set_player_list_visible(false).unwrap();
-    assert_eq!(bridge.intercept_client_command("tabbuso config").unwrap(), Flow::Cancel);
+    assert_eq!(
+        bridge.intercept_client_command("tabbuso config").unwrap(),
+        Flow::Cancel
+    );
     bridge.client_tick();
     assert!(bridge.current_screen().is_some());
-    assert!(!bridge.render_screen(640, 360, 0.).unwrap().unwrap().is_empty());
+    let preview = bridge.render_screen(640, 360, 0.).unwrap().unwrap();
+    assert!(
+        contains(&preview, "Live preview"),
+        "connected screen did not render a live preview"
+    );
+    assert!(contains(&preview, "ChangedName"));
+    assert!(!contains(&preview, "Offline preview"));
+    bridge.close_screen();
+    bridge.reset_player_list();
+    assert_eq!(
+        bridge.intercept_client_command("tabbuso config").unwrap(),
+        Flow::Cancel
+    );
+    bridge.client_tick();
+    let offline = bridge.render_screen(640, 360, 0.).unwrap().unwrap();
+    assert!(contains(&offline, "Offline preview"));
+    assert!(!contains(&offline, "ChangedName"));
     std::fs::remove_dir_all(dir).unwrap();
 }

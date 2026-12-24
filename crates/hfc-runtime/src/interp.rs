@@ -531,7 +531,10 @@ impl Interpreter {
                             self.pending_exception = outer_exception;
                             return Ok(());
                         }
-                        log::warn!("Static initializer of {class_name} threw {}", self.describe_exception(&cause));
+                        log::warn!(
+                            "Static initializer of {class_name} threw {}",
+                            self.describe_exception(&cause)
+                        );
                         let wrapped = self.new_exception_with(
                             "java/lang/ExceptionInInitializerError",
                             "(Ljava/lang/Throwable;)V",
@@ -1118,14 +1121,21 @@ impl Interpreter {
         }
         let entry = self.call_depth == 1;
         let unresolved_before = self.unresolved_calls;
-        let profile = self.profile_methods.is_some().then(|| (std::time::Instant::now(), self.profile_elapsed));
+        let profile = self
+            .profile_methods
+            .is_some()
+            .then(|| (std::time::Instant::now(), self.profile_elapsed));
         let res =
             self.execute_method_inner(class_name, method_name, descriptor, args, virtual_dispatch);
         if let Some((start, before)) = profile {
-            let elapsed = start.elapsed().saturating_sub(self.profile_elapsed - before);
+            let elapsed = start
+                .elapsed()
+                .saturating_sub(self.profile_elapsed - before);
             self.profile_elapsed += elapsed;
             if let Some(methods) = &mut self.profile_methods {
-                let entry = methods.entry((class_name.into(), method_name.into())).or_default();
+                let entry = methods
+                    .entry((class_name.into(), method_name.into()))
+                    .or_default();
                 entry.0 += 1;
                 entry.1 += elapsed;
             }
@@ -1712,9 +1722,15 @@ impl Interpreter {
     ) -> Result<Value> {
         log::trace!("Execute: {class_name}.{method_name}{descriptor}");
 
-        if class_name == "net/minecraft/network/chat/Style" && args.len() == 1
-            && !self.mixin_injectors.contains_key(&(class_name.to_owned(), method_name.to_owned()))
-            && let Some(JavaObject::Instance { class_name: actual, fields }) = args[0].as_obj().and_then(|id| self.heap.get(id))
+        if class_name == "net/minecraft/network/chat/Style"
+            && args.len() == 1
+            && !self
+                .mixin_injectors
+                .contains_key(&(class_name.to_owned(), method_name.to_owned()))
+            && let Some(JavaObject::Instance {
+                class_name: actual,
+                fields,
+            }) = args[0].as_obj().and_then(|id| self.heap.get(id))
             && actual == class_name
         {
             let flag = match method_name {
@@ -1726,8 +1742,13 @@ impl Interpreter {
                 _ => None,
             };
             if let Some(flag) = flag {
-                let value = fields.get(flag).and_then(Value::as_obj).and_then(|id| self.heap.get(id));
-                return Ok(Value::from_bool(matches!(value, Some(JavaObject::Instance { fields, .. }) if fields.get("value").is_some_and(Value::as_bool))));
+                let value = fields
+                    .get(flag)
+                    .and_then(Value::as_obj)
+                    .and_then(|id| self.heap.get(id));
+                return Ok(Value::from_bool(
+                    matches!(value, Some(JavaObject::Instance { fields, .. }) if fields.get("value").is_some_and(Value::as_bool)),
+                ));
             }
             let field = match method_name {
                 "getColor" => Some("color"),
@@ -1742,18 +1763,30 @@ impl Interpreter {
             }
         }
 
-        if matches!(class_name, "java/lang/StringBuilder" | "java/lang/AbstractStringBuilder")
-            && method_name == "appendCodePoint"
-            && !self.mixin_injectors.contains_key(&("java/lang/StringBuilder".into(), method_name.into()))
-            && !self.mixin_injectors.contains_key(&("java/lang/AbstractStringBuilder".into(), method_name.into()))
+        if matches!(
+            class_name,
+            "java/lang/StringBuilder" | "java/lang/AbstractStringBuilder"
+        ) && method_name == "appendCodePoint"
+            && !self
+                .mixin_injectors
+                .contains_key(&("java/lang/StringBuilder".into(), method_name.into()))
+            && !self
+                .mixin_injectors
+                .contains_key(&("java/lang/AbstractStringBuilder".into(), method_name.into()))
             && let [receiver, codepoint] = args
             && let Some(id) = receiver.as_obj()
             && matches!(self.heap.get(id), Some(JavaObject::String(_)))
         {
             let cp = codepoint.as_int() as u32;
             if cp > 0x10ffff {
-                let exception = crate::num_builtins::exception(&mut self.heap, "java/lang/IllegalArgumentException", "Invalid code point");
-                if self.pending_exception.is_none() { self.pending_exception = Some(exception); }
+                let exception = crate::num_builtins::exception(
+                    &mut self.heap,
+                    "java/lang/IllegalArgumentException",
+                    "Invalid code point",
+                );
+                if self.pending_exception.is_none() {
+                    self.pending_exception = Some(exception);
+                }
                 return Ok(Value::NULL);
             }
             if let Some(JavaObject::String(text)) = self.heap.get_mut(id) {
@@ -2822,17 +2855,27 @@ impl Interpreter {
         let mut formatted_args;
         let mut args = args;
         let sequence_index = if class_name == "net/minecraft/client/gui/GuiGraphicsExtractor"
-            && matches!(method_name, "text" | "centeredText") { Some(2) }
-            else if class_name == "net/minecraft/client/gui/Font" && method_name == "width" { Some(1) }
-            else { None };
+            && matches!(method_name, "text" | "centeredText")
+        {
+            Some(2)
+        } else if class_name == "net/minecraft/client/gui/Font" && method_name == "width" {
+            Some(1)
+        } else {
+            None
+        };
         if descriptor.contains("Lnet/minecraft/util/FormattedCharSequence;")
             && let Some(index) = sequence_index
             && let Some(sequence) = args.get(index)
-            && sequence.as_obj().and_then(|id| self.heap.get(id)).is_some_and(|obj| match obj {
-                JavaObject::Instance { class_name, .. } => class_name != "net/minecraft/util/FormattedCharSequence",
-                JavaObject::Lambda { .. } => true,
-                _ => false,
-            })
+            && sequence
+                .as_obj()
+                .and_then(|id| self.heap.get(id))
+                .is_some_and(|obj| match obj {
+                    JavaObject::Instance { class_name, .. } => {
+                        class_name != "net/minecraft/util/FormattedCharSequence"
+                    }
+                    JavaObject::Lambda { .. } => true,
+                    _ => false,
+                })
         {
             let buffer = self.heap.alloc_list(Vec::new());
             let sink = self.heap.alloc(JavaObject::Instance {
@@ -2849,14 +2892,23 @@ impl Interpreter {
                 let mut runs: Vec<(String, Value)> = Vec::new();
                 for pair in points.chunks_exact(2) {
                     if let Some(c) = char::from_u32(pair[0].as_int() as u32) {
-                        if let Some((text, style)) = runs.last_mut() && *style == pair[1] && c != '\u{fffc}' && !text.ends_with('\u{fffc}') {
+                        if let Some((text, style)) = runs.last_mut()
+                            && *style == pair[1]
+                            && c != '\u{fffc}'
+                            && !text.ends_with('\u{fffc}')
+                        {
                             text.push(c);
                         } else {
                             runs.push((c.to_string(), pair[1].clone()));
                         }
                     }
                 }
-                let parts = runs.into_iter().map(|(text, style)| crate::gui_text::sequence_from_text(&mut self.heap, text, style)).collect();
+                let parts = runs
+                    .into_iter()
+                    .map(|(text, style)| {
+                        crate::gui_text::sequence_from_text(&mut self.heap, text, style)
+                    })
+                    .collect();
                 formatted_args = args.to_vec();
                 formatted_args[index] = crate::gui_text::sequence_from_parts(&mut self.heap, parts);
                 args = &formatted_args;
@@ -5284,19 +5336,32 @@ impl Interpreter {
                         let equal = if left == right {
                             true
                         } else if let (
-                            Some(JavaObject::Instance { class_name: left_class, fields: left_fields }),
-                            Some(JavaObject::Instance { class_name: right_class, fields: right_fields }),
+                            Some(JavaObject::Instance {
+                                class_name: left_class,
+                                fields: left_fields,
+                            }),
+                            Some(JavaObject::Instance {
+                                class_name: right_class,
+                                fields: right_fields,
+                            }),
                         ) = (
                             left.as_obj().and_then(|id| self.heap.get(id)),
                             right.as_obj().and_then(|id| self.heap.get(id)),
-                        ) && left_class == right_class {
-                            let components: Vec<_> = b.string_arguments.first()
-                                .into_iter().flat_map(|names| names.split(';'))
+                        ) && left_class == right_class
+                        {
+                            let components: Vec<_> = b
+                                .string_arguments
+                                .first()
+                                .into_iter()
+                                .flat_map(|names| names.split(';'))
                                 .filter(|name| !name.is_empty())
-                                .map(|name| (
-                                    left_fields.get(name).cloned().unwrap_or(Value::NULL),
-                                    right_fields.get(name).cloned().unwrap_or(Value::NULL),
-                                )).collect();
+                                .map(|name| {
+                                    (
+                                        left_fields.get(name).cloned().unwrap_or(Value::NULL),
+                                        right_fields.get(name).cloned().unwrap_or(Value::NULL),
+                                    )
+                                })
+                                .collect();
                             let mut equal = true;
                             for (left, right) in components {
                                 if !self.record_component_equal(&left, &right)? {
@@ -5486,11 +5551,32 @@ impl Interpreter {
             let Some(class) = self.loader.get(&curr) else {
                 continue;
             };
-            if class
-                .fields
-                .get(field_name)
-                .is_some_and(|field| field.is_static)
-            {
+            if let Some(field) = class.fields.get(field_name).filter(|field| field.is_static) {
+                if field
+                    .annotations
+                    .iter()
+                    .any(|annotation| annotation.type_name == "org/spongepowered/asm/mixin/Shadow")
+                    && let Some(targets) = crate::mixin::mixin_targets(class)
+                {
+                    let descriptor = field.descriptor.clone();
+                    let mut owners = targets
+                        .iter()
+                        .filter_map(|target| {
+                            self.mixin_target_field(target, field_name)
+                                .filter(|(_, actual, is_static)| {
+                                    *is_static && *actual == descriptor
+                                })
+                                .map(|(owner, _, _)| owner)
+                        })
+                        .collect::<Vec<_>>();
+                    owners.sort();
+                    owners.dedup();
+                    return if owners.len() == 1 {
+                        owners.pop()
+                    } else {
+                        None
+                    };
+                }
                 return Some(curr);
             }
             if let Some(super_name) = &class.super_class {
@@ -5703,8 +5789,12 @@ impl Interpreter {
 
     fn record_component_equal(&mut self, left: &Value, right: &Value) -> Result<bool> {
         match (left, right) {
-            (Value::Float(a), Value::Float(b)) => return Ok(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())),
-            (Value::Double(a), Value::Double(b)) => return Ok(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())),
+            (Value::Float(a), Value::Float(b)) => {
+                return Ok(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()));
+            }
+            (Value::Double(a), Value::Double(b)) => {
+                return Ok(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()));
+            }
             _ => {}
         }
         if crate::builtins::java_equals(&self.heap, left, right) {
@@ -5713,7 +5803,9 @@ impl Interpreter {
         let (Some(a), Some(b)) = (left.as_obj(), right.as_obj()) else {
             return Ok(false);
         };
-        if let (Some(JavaObject::List(a)), Some(JavaObject::List(b))) = (self.heap.get(a), self.heap.get(b)) {
+        if let (Some(JavaObject::List(a)), Some(JavaObject::List(b))) =
+            (self.heap.get(a), self.heap.get(b))
+        {
             if a.len() != b.len() {
                 return Ok(false);
             }
@@ -5725,10 +5817,21 @@ impl Interpreter {
             }
             return Ok(true);
         }
-        let Some(class) = self.heap.get(a).map(|object| object.class_name().to_owned()) else {
+        let Some(class) = self
+            .heap
+            .get(a)
+            .map(|object| object.class_name().to_owned())
+        else {
             return Ok(false);
         };
-        Ok(self.execute_method(&class, "equals", "(Ljava/lang/Object;)Z", &[left.clone(), right.clone()])?.as_bool())
+        Ok(self
+            .execute_method(
+                &class,
+                "equals",
+                "(Ljava/lang/Object;)Z",
+                &[left.clone(), right.clone()],
+            )?
+            .as_bool())
     }
 
     fn values_equal(&self, a: &Value, b: &Value) -> bool {

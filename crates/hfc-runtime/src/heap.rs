@@ -29,7 +29,7 @@ pub struct Heap {
     /// Block and item registries and tags, loaded by the host.
     pub registries: crate::registry::Registries,
     pub(crate) client_chat: std::collections::VecDeque<(serde_json::Value, bool)>,
-    pub(crate) tab_connection: Option<usize>,
+    pub(crate) client_connection: Option<usize>,
     /// What mods asked of the host's desktop (open a link or a folder, copy
     /// text), taken by the host with `FabricBridge::take_host_requests`.
     pub host_requests: Vec<crate::bridge::HostRequest>,
@@ -199,7 +199,7 @@ impl Heap {
             identifiers: HashMap::new(),
             registries: crate::registry::Registries::default(),
             client_chat: Default::default(),
-            tab_connection: None,
+            client_connection: None,
             host_requests: Vec::new(),
             inventory: Vec::new(),
             clipboard: String::new(),
@@ -256,6 +256,10 @@ impl Heap {
 
     pub fn get_singleton(&self, key: &str) -> Option<usize> {
         self.singletons.get(key).copied()
+    }
+
+    pub(crate) fn remove_singleton(&mut self, key: &str) {
+        self.singletons.remove(key);
     }
 
     pub fn set_singleton(&mut self, key: &str, id: usize) {
