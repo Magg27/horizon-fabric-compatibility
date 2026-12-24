@@ -102,7 +102,7 @@ impl FabricBridge {
             crate::gui_text::decode(&mut self.interp.heap, node, 0)
         })
     }
-    fn tab_player(&mut self, p: &ListedPlayer) -> Value {
+    fn tab_profile(&mut self, p: &ListedPlayer) -> Value {
         let uuid = self.tab_instance(
             "java/util/UUID",
             &[
@@ -111,25 +111,31 @@ impl FabricBridge {
             ],
         );
         let name = Value::Object(Some(self.interp.heap.alloc_string(&p.name)));
-        let profile = self.tab_instance(
-            "com/mojang/authlib/GameProfile",
-            &[("name", name), ("id", uuid)],
-        );
+        self.tab_instance("com/mojang/authlib/GameProfile", &[("name", name), ("id", uuid)])
+    }
+
+    fn tab_skin(&mut self, p: &ListedPlayer) -> Value {
         let texture = Value::Object(Some(self.interp.heap.alloc_string(&p.skin)));
-        let skin = self.tab_instance(
-            "net/minecraft/world/entity/player/PlayerSkin",
-            &[("texture", texture)],
-        );
-        let display = self.tab_component(p.display.as_ref());
-        let mode = self.interp.resolve_static_field(
+        self.tab_instance("net/minecraft/world/entity/player/PlayerSkin", &[("texture", texture)])
+    }
+
+    fn tab_mode(&mut self, mode: i32) -> Value {
+        self.interp.resolve_static_field(
             "net/minecraft/world/level/GameType",
-            match p.game_mode {
+            match mode {
                 1 => "CREATIVE",
                 2 => "ADVENTURE",
                 3 => "SPECTATOR",
                 _ => "SURVIVAL",
             },
-        );
+        )
+    }
+
+    fn tab_player(&mut self, p: &ListedPlayer) -> Value {
+        let profile = self.tab_profile(p);
+        let skin = self.tab_skin(p);
+        let display = self.tab_component(p.display.as_ref());
+        let mode = self.tab_mode(p.game_mode);
         self.tab_instance(
             "net/minecraft/client/multiplayer/PlayerInfo",
             &[
@@ -143,6 +149,33 @@ impl FabricBridge {
             ],
         )
     }
+
+    fn update_tab_player(&mut self, old: &ListedPlayer, p: &ListedPlayer, value: &Value) {
+        if old == p {
+            return;
+        }
+        let profile = (old.name != p.name).then(|| self.tab_profile(p));
+        let skin = (old.skin != p.skin).then(|| self.tab_skin(p));
+        let display = (old.display != p.display).then(|| self.tab_component(p.display.as_ref()));
+        let mode = self.tab_mode(p.game_mode);
+        if let Some(JavaObject::Instance { fields, .. }) =
+            value.as_obj().and_then(|id| self.interp.heap.get_mut(id))
+        {
+            for (key, update) in [
+                ("profile", profile),
+                ("skin", skin),
+                ("tabListDisplayName", display),
+                ("gameMode", Some(mode)),
+                ("latency", Some(Value::Int(p.latency))),
+                ("tabListOrder", Some(Value::Int(p.list_order))),
+                ("showHat", Some(Value::from_bool(p.show_hat))),
+            ] {
+                if let Some(update) = update {
+                    fields.insert(key.into(), update);
+                }
+            }
+        }
+    }
     pub fn render_player_list(&mut self, frame: &PlayerListFrame) -> Result<Option<Vec<GuiDraw>>> {
         if !self.has_player_list_hook() {
             return Ok(None);
@@ -151,6 +184,7 @@ impl FabricBridge {
             return Ok(None);
         }
         let start = std::time::Instant::now();
+        let heap_before = self.interp.heap.object_count();
         let mc = self.interp.execute_method(
             "net/minecraft/client/Minecraft",
             "getInstance",
@@ -222,34 +256,8 @@ impl FabricBridge {
         for player in &frame.players {
             let old = state.players.remove(&player.uuid);
             let value = if let Some((old_player, value)) = old {
-                if old_player == *player {
-                    value
-                } else {
-                    let replacement = self.tab_player(player);
-                    let new_fields = replacement
-                        .as_obj()
-                        .and_then(|id| self.interp.heap.get(id))
-                        .and_then(|obj| match obj {
-                            JavaObject::Instance { fields, .. } => Some(fields.clone()),
-                            _ => None,
-                        });
-                    if let Some(new_fields) = new_fields
-                        && let Some(JavaObject::Instance { fields, .. }) =
-                            value.as_obj().and_then(|id| self.interp.heap.get_mut(id))
-                    {
-                        for (key, new_value) in new_fields {
-                            if (key == "profile" && old_player.name == player.name)
-                                || (key == "skin" && old_player.skin == player.skin)
-                                || (key == "tabListDisplayName"
-                                    && old_player.display == player.display)
-                            {
-                                continue;
-                            }
-                            fields.insert(key, new_value);
-                        }
-                    }
-                    value
-                }
+                self.update_tab_player(&old_player, player, &value);
+                value
             } else {
                 self.tab_player(player)
             };
@@ -329,10 +337,54 @@ impl FabricBridge {
             .unwrap_or_default();
         if std::env::var_os("HFC_PROFILE_PLAYER_LIST").is_some() {
             eprintln!(
-                "HFC player list profile: prepare={prepared:?} callback={hook:?} total={:?}",
-                start.elapsed()
+                "HFC player list profile: prepare={prepared:?} callback={hook:?} total={:?} heap_before={heap_before} heap_after={}",
+                start.elapsed(), self.interp.heap.object_count()
             );
         }
         Ok((cancelled && !draws.is_empty()).then_some(draws))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn latency_updates_preserve_player_identity_and_allocations() {
+        let mut bridge = FabricBridge::new();
+        let mut player = ListedPlayer {
+            uuid: 1,
+            name: "Player".into(),
+            latency: 5,
+            game_mode: 0,
+            list_order: 1,
+            show_hat: true,
+            skin: "minecraft:entity/player/wide/steve".into(),
+            display: Some(serde_json::json!({"text":"Player","bold":true})),
+        };
+        let value = bridge.tab_player(&player);
+        let id = value.as_obj().unwrap();
+        let fields = match bridge.interp.heap.get(id).unwrap() {
+            JavaObject::Instance { fields, .. } => fields.clone(),
+            _ => panic!("expected player"),
+        };
+        let count = bridge.interp.heap.object_count();
+        for i in 0..20 {
+            let old = player.clone();
+            player.latency = i;
+            player.list_order = i;
+            player.show_hat = i % 2 == 0;
+            bridge.update_tab_player(&old, &player, &value);
+        }
+        assert_eq!(count, bridge.interp.heap.object_count());
+        let JavaObject::Instance { fields: updated, .. } = bridge.interp.heap.get(id).unwrap() else {
+            panic!("expected player");
+        };
+        for key in ["profile", "skin", "tabListDisplayName"] {
+            assert_eq!(updated[key], fields[key]);
+        }
+        assert_eq!(updated["latency"], Value::Int(19));
+        assert_eq!(updated["tabListOrder"], Value::Int(19));
+        assert_eq!(updated["showHat"], Value::from_bool(false));
     }
 }

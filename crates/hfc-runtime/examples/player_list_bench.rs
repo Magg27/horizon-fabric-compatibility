@@ -116,8 +116,100 @@ fn main() {
                 );
             }
         }
+        if count > 1 && std::env::var_os("HFC_BENCH_LIVE").is_some() {
+            live(&bridge, frame.clone(), std::env::var_os("HFC_BENCH_ASYNC_TICKS").is_some());
+        }
         let after = bridge.lock().unwrap().interp.heap.fs.disk_write_totals();
         println!("{count} players extraction VFS writes/bytes: ({}, {})", after.0 - before.0, after.1 - before.1);
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn live(bridge: &Arc<Mutex<hfc_runtime::bridge::FabricBridge>>, mut frame: PlayerListFrame, async_ticks: bool) {
+    use hfc_runtime::minecraft::GuiDraw;
+    let mut job = SnapshotJob::<Option<Vec<GuiDraw>>>::default();
+    let mut samples = Vec::new();
+    let mut intervals = Vec::new();
+    let mut previous = Instant::now();
+    let mut next_tick = previous;
+    let mut next_extract = previous;
+    let mut pending = 0usize;
+    let mut submitted = 0;
+    let mut completed = 0;
+    let mut ticks = 0;
+    let mut busy = 0;
+    let mut cache = Vec::new();
+    let mut headers = std::collections::BTreeSet::new();
+    let before = bridge.lock().unwrap().interp.heap.object_count();
+    let started = previous;
+    while completed < 12 || pending > 0 || job.busy() {
+        let start = Instant::now();
+        intervals.push(start.duration_since(previous));
+        previous = start;
+        if let Some(result) = job.poll() {
+            if let Some(draws) = result.unwrap() {
+                let names = draws.iter().filter(|d| matches!(d, GuiDraw::Text { text, .. } if text.contains("Player"))).count();
+                assert_eq!(names, frame.players.len());
+                for draw in &draws {
+                    if let GuiDraw::Text { text, .. } = draw
+                        && text.contains("Live update ")
+                    {
+                        headers.insert(text.clone());
+                    }
+                }
+                cache = draws;
+                completed += 1;
+            }
+        }
+        if submitted < 12 {
+            while start >= next_tick {
+                pending += 1;
+                next_tick += Duration::from_millis(50);
+            }
+        }
+        if pending > 0 && !job.busy() {
+            let count = pending.min(4);
+            if async_ticks {
+                let bridge = Arc::clone(bridge);
+                assert!(job.start(move || {
+                    let mut bridge = bridge.lock().unwrap();
+                    for _ in 0..count { bridge.client_tick(); }
+                    None
+                }).unwrap());
+            } else {
+                let mut bridge = bridge.lock().unwrap();
+                for _ in 0..count { bridge.client_tick(); }
+            }
+            ticks += count;
+            pending -= count;
+        } else if job.busy() && pending > 0 {
+            busy += 1;
+        }
+        if submitted < 12 && start >= next_extract && !job.busy() && pending == 0 {
+            frame.header = Some(serde_json::json!(format!("Live update {submitted}")));
+            for p in &mut frame.players {
+                p.latency = (p.latency + 1) % 200;
+            }
+            let bridge = Arc::clone(bridge);
+            let snapshot = frame.clone();
+            assert!(job.start(move || Some(bridge.lock().unwrap().render_player_list(&snapshot).unwrap().unwrap())).unwrap());
+            submitted += 1;
+            next_extract = start + Duration::from_millis(250);
+        }
+        if !async_ticks {
+            std::hint::black_box(cache.clone());
+        } else {
+            std::hint::black_box(&cache);
+        }
+        samples.push(start.elapsed());
+        assert!(started.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_micros(4167).saturating_sub(start.elapsed()));
+    }
+    samples.sort_unstable();
+    intervals.sort_unstable();
+    let after = bridge.lock().unwrap().interp.heap.object_count();
+    assert!(headers.len() >= 2, "held list never refreshed changed headers: {headers:?}");
+    println!("live players={} observed_headers={} async_ticks={async_ticks} updates={completed} ticks={ticks} busy_frames={busy} frames={} main_p99={:?} main_max={:?} interval_p99={:?} interval_max={:?} heap_delta={} duration={:?}",
+        frame.players.len(), headers.len(), samples.len(), samples[samples.len()*99/100], samples.last().unwrap(),
+        intervals[intervals.len()*99/100], intervals.last().unwrap(), after.saturating_sub(before), started.elapsed());
 }
