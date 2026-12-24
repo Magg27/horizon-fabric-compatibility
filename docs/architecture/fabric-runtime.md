@@ -1318,3 +1318,24 @@ checks still apply. The opt-in frame profile separates skin residency, geometry
 validation and vertex copying. See [the invocation and replay handoff](../handoff/player-list-invocation-replay.md).
 The optional `HFC_SOLO_TAB=1` with the above flag lets the key show a
 solo list without an objective. Hidden HUD and inactive key rules still apply.
+
+Player face extraction retains the logical skin identifier and per-player
+fallback in a typed draw operation. The host requests compact face and hat
+sprites from the downloaded skin, independently of world entity residency
+and the native 80-entry tab limit. The separate atlas has 768 slots (384 KiB
+of raw RGBA pixels before atlas packing); missing downloads and overflow
+use the normal fallback. Cached geometry tracks both compact and full skin
+sprite coordinates so a newly resident or relocated sprite invalidates it.
+The visible face set is reused until the extracted display list changes.
+Formatted roster names are cached by their actual display inputs, team
+formatting, spectator state and language generation, not latency; removed
+players are pruned. The HUD retains its vertex allocation across frames,
+bounded to 262144 vertices.
+
+The supplied live profile recorded mean geometry copying of 0.554 ms per
+cached replay, snapshot gathering of 7.802 ms and submission of 9.982 ms
+per refresh. These are pre-change live measurements. A local real-mod
+reopen benchmark after the typed face change measured median extraction
+of 33.52, 71.32 and 165.28 ms at 80, 300 and 600 players respectively
+(three runs each, rich ordered team roster). These are extraction times,
+not end-to-end frame rates; live GPU validation remains necessary.

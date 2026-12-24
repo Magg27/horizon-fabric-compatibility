@@ -14,6 +14,7 @@ pub struct ListedPlayer {
     pub team: Option<String>,
     pub show_hat: bool,
     pub skin: String,
+    pub fallback_skin: String,
     pub display: Option<serde_json::Value>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,7 +119,11 @@ impl FabricBridge {
 
     fn tab_skin(&mut self, p: &ListedPlayer) -> Value {
         let texture = Value::Object(Some(self.interp.heap.alloc_string(&p.skin)));
-        self.tab_instance("net/minecraft/world/entity/player/PlayerSkin", &[("texture", texture)])
+        let fallback = Value::Object(Some(self.interp.heap.alloc_string(&p.fallback_skin)));
+        self.tab_instance(
+            "net/minecraft/world/entity/player/PlayerSkin",
+            &[("texture", texture), ("hfcFallback", fallback)],
+        )
     }
 
     fn tab_mode(&mut self, mode: i32) -> Value {
@@ -157,7 +162,8 @@ impl FabricBridge {
             return;
         }
         let profile = (old.name != p.name).then(|| self.tab_profile(p));
-        let skin = (old.skin != p.skin).then(|| self.tab_skin(p));
+        let skin =
+            (old.skin != p.skin || old.fallback_skin != p.fallback_skin).then(|| self.tab_skin(p));
         let display = (old.display != p.display).then(|| self.tab_component(p.display.as_ref()));
         let mode = self.tab_mode(p.game_mode);
         if let Some(JavaObject::Instance { fields, .. }) =
@@ -424,6 +430,7 @@ mod tests {
             team: None,
             show_hat: true,
             skin: "minecraft:entity/player/wide/steve".into(),
+            fallback_skin: "minecraft:entity/player/wide/steve".into(),
             display: Some(serde_json::json!({"text":"Player","bold":true})),
         };
         let value = bridge.tab_player(&player);

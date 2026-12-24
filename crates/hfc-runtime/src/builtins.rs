@@ -2185,6 +2185,24 @@ fn push_gui_draw(heap: &mut Heap, graphics: usize, draw: GuiDraw) {
                 v1,
             }
         }
+        GuiDraw::PlayerFace {
+            skin,
+            fallback,
+            x,
+            y,
+            width,
+            height,
+        } => {
+            let (x, y) = point(x, y);
+            GuiDraw::PlayerFace {
+                skin,
+                fallback,
+                x: x.round() as i32,
+                y: y.round() as i32,
+                width: scaled(width, scale_x).max(1),
+                height: scaled(height, scale_y).max(1),
+            }
+        }
         GuiDraw::Item {
             item,
             x,
@@ -7058,22 +7076,20 @@ fn dispatch_builtin_inner(
                 .and_then(Value::as_obj)
                 .and_then(|id| heap.get_string(id))
         {
-            let texture = format!("hfc:player_face/{texture}");
-            push_gui_draw(
-                heap,
-                graphics,
-                GuiDraw::Blit {
-                    texture,
-                    x: x.as_int(),
-                    y: y.as_int(),
-                    width: size.as_int(),
-                    height: size.as_int(),
-                    u0: 0.125,
-                    u1: 0.25,
-                    v0: 0.125,
-                    v1: 0.25,
-                },
-            );
+            let fallback = fields
+                .get("hfcFallback")
+                .and_then(Value::as_obj)
+                .and_then(|id| heap.get_string(id))
+                .unwrap_or(texture);
+            let draw = GuiDraw::PlayerFace {
+                skin: texture.to_owned(),
+                fallback: fallback.to_owned(),
+                x: x.as_int(),
+                y: y.as_int(),
+                width: size.as_int(),
+                height: size.as_int(),
+            };
+            push_gui_draw(heap, graphics, draw);
             return BuiltinResult::Handled(Value::NULL);
         }
         if class_name == "net/minecraft/client/multiplayer/ClientLevel"

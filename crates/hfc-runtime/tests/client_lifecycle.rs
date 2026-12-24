@@ -52,7 +52,8 @@ fn real_client_commands_menu_and_held_player_list() {
                 list_order: 0,
                 team: Some(if i % 2 == 0 { "02_second" } else { "01_first" }.into()),
                 show_hat: true,
-                skin: "minecraft:entity/player/wide/steve".into(),
+                skin: format!("skins/test-{i}"),
+                fallback_skin: "minecraft:entity/player/wide/steve".into(),
                 display: Some(
                     serde_json::json!({"text":format!("Player{i:04}"),"color":"#55ff55"}),
                 ),
@@ -62,6 +63,17 @@ fn real_client_commands_menu_and_held_player_list() {
     let contains = |draws: &[GuiDraw], name: &str| draws.iter().any(|draw| matches!(draw, GuiDraw::Text { text, .. } if text.contains(name)));
     let first = bridge.render_player_list(&frame).unwrap().unwrap();
     assert!(contains(&first, "Player0000"));
+    assert!(first.iter().any(|draw| matches!(draw,
+        GuiDraw::PlayerFace { skin, fallback, .. }
+        if skin == "skins/test-79" && fallback == "minecraft:entity/player/wide/steve"
+    )));
+    assert_eq!(
+        first
+            .iter()
+            .filter(|draw| matches!(draw, GuiDraw::PlayerFace { .. }))
+            .count(),
+        80
+    );
     let names: Vec<_> = first
         .iter()
         .filter_map(|draw| match draw {

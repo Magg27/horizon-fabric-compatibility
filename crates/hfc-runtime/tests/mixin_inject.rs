@@ -951,6 +951,7 @@ public class ClickMixin {
         team: None,
         show_hat: true,
         skin: String::new(),
+        fallback_skin: String::new(),
         display: None,
     });
     assert_eq!(bridge.render_player_list(&frame).unwrap().unwrap(), vec![

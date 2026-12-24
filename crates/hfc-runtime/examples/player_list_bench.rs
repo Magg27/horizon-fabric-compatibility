@@ -52,6 +52,7 @@ fn main() {
                 team: teams.then(|| format!("group_{}", i % 4)),
                 show_hat: true,
                 skin: "minecraft:entity/player/wide/steve".into(),
+                fallback_skin: "minecraft:entity/player/wide/steve".into(),
                 display: Some(if rich {
                     serde_json::json!({"text":"", "extra":[{"text":format!("Player{i:04}"), "color":"#55ff55", "bold":true},{"object":"atlas","atlas":"minecraft:gui","sprite":"minecraft:icon/link","fallback":"[link]"}]})
                 } else { serde_json::json!(format!("Player{i:04}")) }),

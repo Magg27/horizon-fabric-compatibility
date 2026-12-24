@@ -64,6 +64,14 @@ pub enum GuiDraw {
         v0: f32,
         v1: f32,
     },
+    PlayerFace {
+        skin: String,
+        fallback: String,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    },
     Scissor {
         x1: i32,
         y1: i32,
