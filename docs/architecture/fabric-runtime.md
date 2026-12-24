@@ -1255,23 +1255,30 @@ time, cancellation and the number of queued messages without command text.
 ### Experimental player list
 
 With `HFC_PLAYER_LIST=1`, the client offers a snapshot of the listed players,
-display names, game modes, latencies, skins and styled header/footer to
+display names, game modes, latencies, skins, team membership and styled header/footer to
 `PlayerTabOverlay.extractRenderState` HEAD injectors. The overlay persists
 between openings. A cancelled invocation with recorded draws replaces the
 native list. An error, empty output, no cancellation or a list scoreboard
-objective keeps the native renderer. The bridge supplies an empty Java
-scoreboard and a connection whose identity and player objects are retained
-between snapshots, with only the listed-player collection. Host visibility
-changes also dispatch the corresponding HEAD injections.
-It does not mirror teams, score data or full player skin objects.
+objective keeps the native renderer. The bridge supplies a Java scoreboard
+populated with the listed players' team names and memberships using the real
+Minecraft scoreboard methods. Changes and departures remove old memberships;
+the connection, scoreboard and player identities persist between snapshots.
+The host supplies the otherwise unordered roster in vanilla comparator order,
+without the native HUD's 80-player limit. Mods still execute their own
+ordering logic, including the real Minecraft comparator. Host visibility
+changes dispatch the corresponding HEAD injections. This projection does not
+mirror every team property, score data or full player skin objects.
 
 Draws are replayed between extractions. A worker receives an owned snapshot
 and holds the existing bridge mutex for the interpreted callback; no Java
 heap objects are shared concurrently with the game. The frame thread polls
 one outstanding job without waiting and uses the last completed display list
 for the same dimensions and font settings, or the native list while waiting
-for the first result. A held overlay refreshes after 250 ms from completion,
-subject to deferred client ticks catching up. Closing discards in-flight
+for the first accepted result. A held overlay refreshes after 250 ms from
+completion. The first empty result can retry after 50 ms, but later empty
+results retain the usual cadence. A refresh can process up to four deferred
+client ticks in the same worker job rather than waiting for a separate job.
+The worker does not invoke the overlay while the tab is closed. Closing discards in-flight
 results and queues the visibility change before another extraction; a world
 reset joins the job and clears the overlay state.
 
@@ -1280,6 +1287,11 @@ bridge. Client ticks missed while the mutex is held are deferred, not dropped,
 and drained in batches of up to four. Synchronous interaction and world
 callbacks can still wait for the bridge, and replay and snapshot gathering
 remain on the frame thread. Other interpreter allocations remain on the heap.
-See [the asynchronous extraction measurements](../handoff/async-player-list.md).
+See [the asynchronous extraction measurements](../handoff/async-player-list.md),
+[the frame profiling handoff](../handoff/live-player-list-frame-profile.md),
+and [the team ordering handoff](../handoff/player-list-team-order.md).
+With HFC_PROFILE_FRAME enabled, the host reports elapsed time from opening
+to the first accepted draw list and counts empty results; the native fallback
+is not suppressed just to hide the initial callback delay.
 The optional `HFC_SOLO_TAB=1` with the above flag lets the key show a
 solo list without an objective. Hidden HUD and inactive key rules still apply.
