@@ -215,6 +215,7 @@ pub struct Interpreter {
     frame_methods: Vec<String>,
     /// How many of `frame_classes` are live frames.
     frame_depth: usize,
+    frame_buffers: Vec<(Vec<Value>, Vec<Value>)>,
     pub call_stack: Vec<String>,
     /// The `value`/`coder` fields of runtime strings, by heap id: JDK `String`
     /// bytecode reads them.
@@ -287,6 +288,7 @@ impl Interpreter {
             frame_classes: Vec::new(),
             frame_methods: Vec::new(),
             frame_depth: 0,
+            frame_buffers: Vec::new(),
             call_stack: Vec::new(),
             string_fields: HashMap::new(),
             menu_injection: false,
@@ -330,6 +332,7 @@ impl Interpreter {
             frame_classes: Vec::new(),
             frame_methods: Vec::new(),
             frame_depth: 0,
+            frame_buffers: Vec::new(),
             call_stack: Vec::new(),
             string_fields: HashMap::new(),
             menu_injection: false,
@@ -3009,95 +3012,98 @@ impl Interpreter {
         }
 
         // 2. Find method in class, actual instance class, or superclasses/interfaces
-        let mut queue = std::collections::VecDeque::new();
         // When the call site names an interface or superclass, the receiver's
         // own class hierarchy must win over that declaration's default method.
         // Queue the declared class only as a fallback once the receiver chain is
         // exhausted; otherwise `GuiEventListener.isMouseOver` (always false)
         // shadows `AbstractWidget.isMouseOver` for every widget.
-        let mut declared_fallback = None;
-        if virtual_dispatch && method_name != "<init>" {
-            if let Some(first) = args.first() {
-                if let Some(id) = first.as_obj() {
-                    let actual = match self.heap.get(id) {
-                        Some(JavaObject::Instance {
-                            class_name: actual, ..
-                        }) => Some(actual.as_str()),
-                        // A runtime string is a `String` whatever interface the
-                        // call site names: `CharSequence.subSequence` must run
-                        // `String`'s implementation, not answer the abstract
-                        // interface method with null.
-                        Some(JavaObject::String(_)) => Some("java/lang/String"),
-                        // The runtime's own list, set and map stand for a JDK
-                        // collection: whatever the builtins do not answer runs
-                        // as that collection's skeleton class (`toString`,
-                        // `listIterator`, `equals`, `removeIf`, ...), whose
-                        // bytecode is written against `size`/`get`/`iterator`/
-                        // `entrySet`, which the builtins do answer.
-                        Some(other) => collection_skeleton(other),
-                        None => None,
-                    };
-                    if let Some(actual) = actual {
-                        if actual != class_name {
-                            queue.push_back(actual.to_string());
-                            declared_fallback = Some(class_name.to_string());
-                        }
-                    }
-                }
-            }
-        }
-        if declared_fallback.is_none() {
-            queue.push_back(class_name.to_string());
-        }
-
+        let actual = if virtual_dispatch && method_name != "<init>" {
+            args.first()
+                .and_then(Value::as_obj)
+                .and_then(|id| match self.heap.get(id) {
+                    Some(JavaObject::Instance { class_name, .. }) => Some(class_name.as_str()),
+                    // A runtime string is a `String` whatever interface the
+                    // call site names: `CharSequence.subSequence` must run
+                    // `String`'s implementation, not answer the abstract
+                    // interface method with null.
+                    Some(JavaObject::String(_)) => Some("java/lang/String"),
+                    // The runtime's own list, set and map stand for a JDK
+                    // collection: whatever the builtins do not answer runs
+                    // as that collection's skeleton class (`toString`,
+                    // `listIterator`, `equals`, `removeIf`, ...), whose
+                    // bytecode is written against `size`/`get`/`iterator`/
+                    // `entrySet`, which the builtins do answer.
+                    Some(other) => collection_skeleton(other),
+                    None => None,
+                })
+        } else {
+            None
+        };
+        let first = actual.unwrap_or(class_name);
         let key = (method_name.to_owned(), descriptor.to_owned());
-        let mut visited = std::collections::HashSet::new();
-        let (this_class, declared_descriptor, bsm, code) = 'lookup: loop {
-            let Some(curr) = queue.pop_front() else {
-                if let Some(fallback) = declared_fallback.take() {
-                    queue.push_back(fallback);
+        let _ = self.loader.get_or_load(first);
+        let direct = self.loader.get(first).and_then(|c| {
+            let m = c.methods.get(&key)?;
+            Some((
+                c.this_class.clone(),
+                m.descriptor.clone(),
+                c.bootstrap_methods.clone(),
+                std::sync::Arc::clone(m.code.as_ref()?),
+            ))
+        });
+        let (this_class, declared_descriptor, bsm, code) = if let Some(direct) = direct {
+            direct
+        } else {
+            let mut queue = std::collections::VecDeque::from([first.to_string()]);
+            let mut declared_fallback = (first != class_name).then(|| class_name.to_string());
+            let mut visited = std::collections::HashSet::new();
+            'lookup: loop {
+                let Some(curr) = queue.pop_front() else {
+                    if let Some(fallback) = declared_fallback.take() {
+                        queue.push_back(fallback);
+                        continue;
+                    }
+                    if self.loader.get(class_name).is_none() {
+                        self.note_missing(format!("class {class_name}"));
+                    } else {
+                        self.note_missing(format!("{class_name}.{method_name}{descriptor}"));
+                    }
+                    log::debug!(
+                        "Method not found in hierarchy of {class_name}: {method_name}{descriptor} (receiver {})",
+                        self.describe_receiver(virtual_dispatch, args)
+                    );
+                    return Ok(Value::NULL);
+                };
+
+                if visited.contains(&curr) {
                     continue;
                 }
-                if self.loader.get(class_name).is_none() {
-                    self.note_missing(format!("class {class_name}"));
-                } else {
-                    self.note_missing(format!("{class_name}.{method_name}{descriptor}"));
+
+                let _ = self.loader.get_or_load(&curr);
+                let Some(c) = self.loader.get(&curr) else {
+                    continue;
+                };
+
+                let method = c.methods.get(&key);
+
+                if let Some(m) = method {
+                    if let Some(code) = &m.code {
+                        break 'lookup (
+                            c.this_class.clone(),
+                            m.descriptor.clone(),
+                            c.bootstrap_methods.clone(),
+                            std::sync::Arc::clone(code),
+                        );
+                    }
                 }
-                log::debug!(
-                    "Method not found in hierarchy of {class_name}: {method_name}{descriptor} (receiver {})",
-                    self.describe_receiver(virtual_dispatch, args)
-                );
-                return Ok(Value::NULL);
-            };
 
-            if visited.contains(&curr) {
-                continue;
-            }
-
-            let _ = self.loader.get_or_load(&curr);
-            let Some(c) = self.loader.get(&curr) else {
-                continue;
-            };
-
-            let method = c.methods.get(&key);
-
-            if let Some(m) = method {
-                if let Some(code) = &m.code {
-                    break 'lookup (
-                        c.this_class.clone(),
-                        m.descriptor.clone(),
-                        c.bootstrap_methods.clone(),
-                        std::sync::Arc::clone(code),
-                    );
+                visited.insert(curr);
+                if let Some(super_name) = &c.super_class {
+                    queue.push_back(super_name.clone());
                 }
-            }
-
-            visited.insert(curr);
-            if let Some(super_name) = &c.super_class {
-                queue.push_back(super_name.clone());
-            }
-            for iface in &c.interfaces {
-                queue.push_back(iface.clone());
+                for iface in &c.interfaces {
+                    queue.push_back(iface.clone());
+                }
             }
         };
 
@@ -3562,7 +3568,13 @@ impl Interpreter {
         code: &CodeInfo,
         args: &[Value],
     ) -> Result<Value> {
-        let mut locals = vec![Value::NULL; code.max_locals as usize];
+        let depth = self.frame_depth - 1;
+        if self.frame_buffers.len() <= depth {
+            self.frame_buffers.resize_with(depth + 1, Default::default);
+        }
+        let (mut locals, mut stack) = std::mem::take(&mut self.frame_buffers[depth]);
+        locals.resize(code.max_locals as usize, Value::NULL);
+        stack.reserve(code.max_stack as usize);
         // JVM locals are typed slots: `long` and `double` arguments occupy two
         // consecutive slots. Advancing one slot per Rust value would store the
         // second parameter over the high half of the first and leave every
@@ -3591,9 +3603,8 @@ impl Interpreter {
             };
         }
 
-        let mut stack: Vec<Value> = Vec::with_capacity(code.max_stack as usize);
         let mut pc = 0usize;
-        self.run_code(
+        let result = self.run_code(
             this_class,
             method_name,
             descriptor,
@@ -3602,7 +3613,17 @@ impl Interpreter {
             &mut locals,
             &mut stack,
             &mut pc,
-        )
+        );
+        locals.clear();
+        stack.clear();
+        if locals.capacity() > 1024 {
+            locals = Vec::new();
+        }
+        if stack.capacity() > 1024 {
+            stack = Vec::new();
+        }
+        self.frame_buffers[depth] = (locals, stack);
+        result
     }
 
     /// The handler (byte offset) of the first exception-table entry covering
@@ -5015,20 +5036,15 @@ impl Interpreter {
                     descriptor,
                 } => {
                     self.ensure_initialized(class_name)?;
-                    let param_count = parse_descriptor_param_count(descriptor);
-                    let mut call_args = Vec::with_capacity(param_count);
-                    for _ in 0..param_count {
-                        call_args.push(stack.pop().unwrap_or(Value::NULL));
-                    }
-                    call_args.reverse();
-
+                    let start = argument_start(stack, parse_descriptor_param_count(descriptor));
                     let ret = self.execute_special_method(
                         class_name,
                         method_name,
                         descriptor,
-                        &call_args,
+                        &stack[start..],
                     )?;
-                    self.record_menu_child(method_name, &call_args);
+                    self.record_menu_child(method_name, &stack[start..]);
+                    stack.truncate(start);
                     if !descriptor.ends_with(")V") {
                         stack.push(ret);
                     }
@@ -5048,22 +5064,15 @@ impl Interpreter {
                     method_name,
                     descriptor,
                 } => {
-                    let param_count = parse_descriptor_param_count(descriptor);
-                    let mut call_args = Vec::with_capacity(param_count + 1);
-                    for _ in 0..param_count {
-                        call_args.push(stack.pop().unwrap_or(Value::NULL));
-                    }
-                    call_args.reverse();
-                    let this_ref = stack.pop().unwrap_or(Value::NULL);
-                    call_args.insert(0, this_ref);
-
+                    let start = argument_start(stack, parse_descriptor_param_count(descriptor) + 1);
                     let ret = self.execute_special_method(
                         class_name,
                         method_name,
                         descriptor,
-                        &call_args,
+                        &stack[start..],
                     )?;
-                    self.record_menu_child(method_name, &call_args);
+                    self.record_menu_child(method_name, &stack[start..]);
+                    stack.truncate(start);
 
                     if !descriptor.ends_with(")V") {
                         stack.push(ret);
@@ -5089,13 +5098,8 @@ impl Interpreter {
                     method_name,
                     descriptor,
                 } => {
-                    let param_count = parse_descriptor_param_count(descriptor);
-                    let mut call_args = Vec::with_capacity(param_count + 1);
-                    for _ in 0..param_count {
-                        call_args.push(stack.pop().unwrap_or(Value::NULL));
-                    }
-                    call_args.reverse();
-                    let this_ref = stack.pop().unwrap_or(Value::NULL);
+                    let start = argument_start(stack, parse_descriptor_param_count(descriptor) + 1);
+                    let this_ref = &stack[start];
                     // A call on a null receiver throws, as in a JVM.
                     if this_ref.is_null() {
                         let message = format!(
@@ -5126,11 +5130,10 @@ impl Interpreter {
                             ));
                         }
                     }
-                    call_args.insert(0, this_ref);
-
                     let ret =
-                        self.execute_method(class_name, method_name, descriptor, &call_args)?;
-                    self.record_menu_child(method_name, &call_args);
+                        self.execute_method(class_name, method_name, descriptor, &stack[start..])?;
+                    self.record_menu_child(method_name, &stack[start..]);
+                    stack.truncate(start);
 
                     if !descriptor.ends_with(")V") {
                         stack.push(ret);
@@ -6088,6 +6091,14 @@ fn find_target_pc(opcodes: &[(usize, Opcode)], current_byte_offset: usize, offse
         Ok(index) => index,
         Err(index) => index.min(opcodes.len()),
     }
+}
+
+fn argument_start(stack: &mut Vec<Value>, count: usize) -> usize {
+    if count > stack.len() {
+        let missing = count - stack.len();
+        stack.splice(..0, std::iter::repeat_n(Value::NULL, missing));
+    }
+    stack.len() - count
 }
 
 /// Parse descriptor parameter count, e.g. "(Ljava/lang/String;I)V" -> 2.

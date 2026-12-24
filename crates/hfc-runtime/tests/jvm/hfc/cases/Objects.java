@@ -66,6 +66,27 @@ public final class Objects {
                 + one[0] + "," + copy[0] + "," + (one == copy);
     }
 
+    interface Call {
+        long mix(long a, double b, int c);
+    }
+
+    static class Caller implements Call {
+        final int seed;
+        Caller(int seed) { this.seed = seed; }
+        public long mix(long a, double b, int c) { return seed + a * 7 + (long) (b * 4) + c; }
+        long direct(int a, int b) { return a * 31L + b; }
+    }
+
+    static long nestedCalls() {
+        Caller receiver = new Caller(5);
+        Call viaInterface = receiver;
+        long total = 13;
+        for (int i = 0; i < 50; i++) {
+            total += viaInterface.mix(total % 101, i + 0.25, (int) receiver.direct(i, 3));
+        }
+        return total;
+    }
+
     public static String run() {
         StringBuilder out = new StringBuilder();
         Both both = new Both();
@@ -98,6 +119,7 @@ public final class Objects {
         }
         out.append('\n');
         out.append("capture=").append(capture()).append('\n');
+        out.append("nested_calls=").append(nestedCalls()).append('\n');
         out.append("arrays=").append(arrays()).append('\n');
         return out.toString();
     }
